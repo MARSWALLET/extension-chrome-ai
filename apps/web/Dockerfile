@@ -10,7 +10,9 @@ ENV NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
+COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/extension/package.json apps/extension/
 
 RUN pnpm install --frozen-lockfile --filter @agent/web...
 

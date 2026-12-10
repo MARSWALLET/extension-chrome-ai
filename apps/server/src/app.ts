@@ -6,6 +6,8 @@ import { sql } from "drizzle-orm";
 import type { ServerConfig } from "./config.js";
 import type { Database } from "./db/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBrowserRoutes } from "./routes/browsers.js";
+import { WsHub } from "./ws/hub.js";
 
 export interface BuildAppOptions {
   config: ServerConfig;
@@ -47,6 +49,12 @@ export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
   });
 
   registerAuthRoutes(app, config);
+
+  if (db) {
+    const hub = new WsHub(db);
+    hub.attach(app, config);
+    registerBrowserRoutes(app, config, db, hub);
+  }
 
   return app;
 }

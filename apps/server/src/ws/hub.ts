@@ -1,0 +1,361 @@
+import { createHash, randomBytes } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import type { FastifyInstance } from "fastify";
+import { and, eq, gt, isNull } from "drizzle-orm";
+import { WebSocket, WebSocketServer } from "ws";
+import {
+  ExtensionToServerMessageSchema,
+  WebToServerMessageSchema,
+  type ServerToExtensionMessage,
+  type ServerToWebMessage,
+} from "@agent/shared";
+import type { ServerConfig } from "../config.js";
+import { schema, type Database } from "../db/index.js";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "../auth/session.js";
+
+const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function hashSecret(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function normalizePairingCode(code: string): string {
+  return code.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+}
+
+export function generatePairingCode(): string {
+  const bytes = randomBytes(8);
+  let raw = "";
+  for (let i = 0; i < 8; i += 1) {
+    raw += PAIRING_ALPHABET[bytes[i]! % PAIRING_ALPHABET.length];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+export function generateDeviceToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  if (!header) return {};
+  const result: Record<string, string> = {};
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      result[key] = decodeURIComponent(val);
+    }
+  }
+  return result;
+}
+
+function sendJson(ws: WebSocket, payload: ServerToExtensionMessage | ServerToWebMessage) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+export class WsHub {
+  private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
+  private readonly webClients = new Set<WebSocket>();
+  private readonly extensionWss = new WebSocketServer({ noServer: true });
+  private readonly webWss = new WebSocketServer({ noServer: true });
+
+  constructor(private readonly db: Database) {}
+
+  isBrowserOnline(browserId: string): boolean {
+    const entry = this.extensions.get(browserId);
+    return Boolean(entry && entry.ws.readyState === WebSocket.OPEN);
+  }
+
+  broadcastToWeb(message: ServerToWebMessage): void {
+    const serialized = JSON.stringify(message);
+    for (const client of this.webClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+      }
+    }
+  }
+
+  updateBrowserName(browserId: string, name: string): void {
+    const entry = this.extensions.get(browserId);
+    if (entry) {
+      entry.name = name;
+      this.broadcastToWeb({
+        type: "browser_status",
+        browserId,
+        name,
+        online: true,
+        lastSeenAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  disconnectBrowser(browserId: string, reason = "Revoked"): void {
+    const entry = this.extensions.get(browserId);
+    if (!entry) return;
+    this.extensions.delete(browserId);
+    sendJson(entry.ws, {
+      type: "auth_error",
+      error: reason,
+      revoked: true,
+    });
+    entry.ws.close(4003, reason);
+    this.broadcastToWeb({
+      type: "browser_status",
+      browserId,
+      name: entry.name,
+      online: false,
+      lastSeenAt: new Date().toISOString(),
+    });
+  }
+
+  attach(app: FastifyInstance, config: ServerConfig): void {
+    this.extensionWss.on("connection", (ws) => {
+      this.handleExtensionConnection(ws, app);
+    });
+
+    this.webWss.on("connection", (ws) => {
+      this.handleWebConnection(ws);
+    });
+
+    app.server.on("upgrade", (req: IncomingMessage, socket, head) => {
+      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+
+      if (pathname === "/ws/extension") {
+        this.extensionWss.handleUpgrade(req, socket, head, (ws) => {
+          this.extensionWss.emit("connection", ws, req);
+        });
+        return;
+      }
+
+      if (pathname === "/ws/web") {
+        const cookies = parseCookies(req.headers.cookie);
+        const token = cookies[SESSION_COOKIE_NAME];
+        if (!verifySessionToken(token, config.SESSION_SECRET)) {
+          socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        this.webWss.handleUpgrade(req, socket, head, (ws) => {
+          this.webWss.emit("connection", ws, req);
+        });
+        return;
+      }
+
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+    });
+
+    app.addHook("onClose", async () => {
+      for (const entry of this.extensions.values()) {
+        entry.ws.close(1001, "Server shutting down");
+      }
+      this.extensions.clear();
+      for (const client of this.webClients) {
+        client.close(1001, "Server shutting down");
+      }
+      this.webClients.clear();
+      this.extensionWss.close();
+      this.webWss.close();
+    });
+  }
+
+  private handleWebConnection(ws: WebSocket): void {
+    this.webClients.add(ws);
+
+    ws.on("message", (raw) => {
+      try {
+        const parsed = WebToServerMessageSchema.safeParse(JSON.parse(raw.toString("utf8")));
+        if (!parsed.success) return;
+        if (parsed.data.type === "ping") {
+          sendJson(ws, { type: "pong", ts: parsed.data.ts });
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    });
+
+    ws.on("close", () => {
+      this.webClients.delete(ws);
+    });
+  }
+
+  private handleExtensionConnection(ws: WebSocket, app: FastifyInstance): void {
+    let authedBrowserId: string | null = null;
+    let authedBrowserName: string | null = null;
+
+    const registerActive = (browserId: string, browserName: string) => {
+      const existing = this.extensions.get(browserId);
+      if (existing && existing.ws !== ws) {
+        existing.ws.close(4000, "Replaced by new connection");
+      }
+      authedBrowserId = browserId;
+      authedBrowserName = browserName;
+      this.extensions.set(browserId, {
+        ws,
+        name: browserName,
+        lastDbTouch: Date.now(),
+      });
+      this.broadcastToWeb({
+        type: "browser_status",
+        browserId,
+        name: browserName,
+        online: true,
+        lastSeenAt: new Date().toISOString(),
+      });
+    };
+
+    ws.on("message", async (raw) => {
+      let json: unknown;
+      try {
+        json = JSON.parse(raw.toString("utf8"));
+      } catch {
+        return;
+      }
+
+      const parsed = ExtensionToServerMessageSchema.safeParse(json);
+      if (!parsed.success) {
+        return;
+      }
+
+      const msg = parsed.data;
+
+      try {
+        if (msg.type === "pair") {
+          const normalized = normalizePairingCode(msg.code);
+          const codeHash = hashSecret(normalized);
+          const now = new Date();
+
+          const [codeRow] = await this.db
+            .select()
+            .from(schema.pairingCodes)
+            .where(
+              and(
+                eq(schema.pairingCodes.codeHash, codeHash),
+                isNull(schema.pairingCodes.usedAt),
+                gt(schema.pairingCodes.expiresAt, now),
+              ),
+            )
+            .limit(1);
+
+          if (!codeRow) {
+            sendJson(ws, { type: "pair_error", error: "Invalid or expired pairing code." });
+            return;
+          }
+
+          await this.db
+            .update(schema.pairingCodes)
+            .set({ usedAt: now })
+            .where(eq(schema.pairingCodes.id, codeRow.id));
+
+          const deviceToken = generateDeviceToken();
+          const tokenHash = hashSecret(deviceToken);
+
+          const [browser] = await this.db
+            .insert(schema.browsers)
+            .values({
+              name: msg.browserName,
+              tokenHash,
+              lastSeenAt: now,
+            })
+            .returning();
+
+          if (!browser) {
+            sendJson(ws, { type: "pair_error", error: "Failed to register browser." });
+            return;
+          }
+
+          registerActive(browser.id, browser.name);
+          sendJson(ws, {
+            type: "pair_ok",
+            browserId: browser.id,
+            browserName: browser.name,
+            deviceToken,
+          });
+          return;
+        }
+
+        if (msg.type === "auth") {
+          const tokenHash = hashSecret(msg.deviceToken);
+          const [browser] = await this.db
+            .select()
+            .from(schema.browsers)
+            .where(eq(schema.browsers.tokenHash, tokenHash))
+            .limit(1);
+
+          if (!browser) {
+            sendJson(ws, { type: "auth_error", error: "Unknown device token." });
+            ws.close(4001, "Unknown device token");
+            return;
+          }
+
+          if (browser.revokedAt) {
+            sendJson(ws, { type: "auth_error", error: "Browser access has been revoked.", revoked: true });
+            ws.close(4003, "Revoked");
+            return;
+          }
+
+          const now = new Date();
+          const nextName = msg.browserName?.trim() || browser.name;
+
+          await this.db
+            .update(schema.browsers)
+            .set({
+              lastSeenAt: now,
+              ...(nextName !== browser.name ? { name: nextName } : {}),
+            })
+            .where(eq(schema.browsers.id, browser.id));
+
+          registerActive(browser.id, nextName);
+          sendJson(ws, {
+            type: "auth_ok",
+            browserId: browser.id,
+            browserName: nextName,
+          });
+          return;
+        }
+
+        if (msg.type === "ping") {
+          sendJson(ws, { type: "pong", ts: msg.ts });
+          if (authedBrowserId) {
+            const entry = this.extensions.get(authedBrowserId);
+            const nowMs = Date.now();
+            if (entry && nowMs - entry.lastDbTouch > 30_000) {
+              entry.lastDbTouch = nowMs;
+              await this.db
+                .update(schema.browsers)
+                .set({ lastSeenAt: new Date(nowMs) })
+                .where(eq(schema.browsers.id, authedBrowserId));
+            }
+          }
+        }
+      } catch (err) {
+        app.log.error({ err }, "Error handling extension WebSocket message");
+      }
+    });
+
+    ws.on("close", () => {
+      if (!authedBrowserId) return;
+      const current = this.extensions.get(authedBrowserId);
+      if (current && current.ws === ws) {
+        this.extensions.delete(authedBrowserId);
+        const now = new Date();
+        void this.db
+          .update(schema.browsers)
+          .set({ lastSeenAt: now })
+          .where(eq(schema.browsers.id, authedBrowserId))
+          .catch(() => {});
+        this.broadcastToWeb({
+          type: "browser_status",
+          browserId: authedBrowserId,
+          name: authedBrowserName ?? current.name,
+          online: false,
+          lastSeenAt: now.toISOString(),
+        });
+      }
+    });
+  }
+}
