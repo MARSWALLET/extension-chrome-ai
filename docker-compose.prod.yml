@@ -7,6 +7,7 @@ services:
     expose:
       - "4000"
     environment:
+      SERVICE_FQDN_SERVER_4000: ${SERVICE_FQDN_SERVER_4000:-backendextension.marspanel.app}
       NODE_ENV: production
       PORT: 4000
       HOST: 0.0.0.0
@@ -21,10 +22,17 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-25}
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/health || exit 1"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
+      start_period: 20s
 
   web:
     build:
@@ -37,10 +45,24 @@ services:
     expose:
       - "3000"
     environment:
+      SERVICE_FQDN_WEB_3000: ${SERVICE_FQDN_WEB_3000:-extension.marspanel.app}
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://backendextension.marspanel.app}
       NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-wss://backendextension.marspanel.app}
     depends_on:
-      - server
+      server:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
