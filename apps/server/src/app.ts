@@ -1,0 +1,52 @@
+import Fastify from "fastify";
+import fastifyCookie from "@fastify/cookie";
+import fastifyCors from "@fastify/cors";
+import fastifyRateLimit from "@fastify/rate-limit";
+import { sql } from "drizzle-orm";
+import type { ServerConfig } from "./config.js";
+import type { Database } from "./db/index.js";
+import { registerAuthRoutes } from "./routes/auth.js";
+
+export interface BuildAppOptions {
+  config: ServerConfig;
+  db?: Database;
+  checkDbHealth?: () => Promise<boolean>;
+}
+
+export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
+  const app = Fastify({
+    logger: config.NODE_ENV !== "test",
+    trustProxy: true,
+  });
+
+  await app.register(fastifyCookie);
+  await app.register(fastifyCors, {
+    origin: config.WEB_ORIGIN.split(",").map((s) => s.trim()),
+    credentials: true,
+  });
+  await app.register(fastifyRateLimit, {
+    global: false,
+  });
+
+  app.get("/health", async (_request, reply) => {
+    let dbOk = true;
+    if (checkDbHealth) {
+      dbOk = await checkDbHealth();
+    } else if (db) {
+      try {
+        await db.execute(sql`SELECT 1`);
+      } catch {
+        dbOk = false;
+      }
+    }
+
+    if (!dbOk) {
+      return reply.code(503).send({ status: "error", db: "down" });
+    }
+    return reply.send({ status: "ok", db: "up" });
+  });
+
+  registerAuthRoutes(app, config);
+
+  return app;
+}

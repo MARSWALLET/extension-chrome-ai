@@ -1,0 +1,160 @@
+import { z } from "zod";
+
+export const ApprovalModeSchema = z.enum(["ask_first", "auto"]);
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+export const RunStatusSchema = z.enum([
+  "running",
+  "paused",
+  "awaiting_approval",
+  "awaiting_user",
+  "completed",
+  "stopped",
+  "failed",
+]);
+export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const ApprovalStatusSchema = z.enum([
+  "none",
+  "pending",
+  "approved",
+  "rejected",
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const BrowserToolNameSchema = z.enum([
+  "list_tabs",
+  "open_tab",
+  "switch_tab",
+  "close_tab",
+  "navigate",
+  "read_page",
+  "screenshot",
+  "click",
+  "type_text",
+  "press_key",
+  "select_option",
+  "scroll",
+  "wait_for",
+]);
+export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
+
+export const ServerToolNameSchema = z.enum([
+  "ask_user",
+  "save_memory",
+  "finish",
+]);
+export type ServerToolName = z.infer<typeof ServerToolNameSchema>;
+
+export const AgentToolNameSchema = z.union([
+  BrowserToolNameSchema,
+  ServerToolNameSchema,
+]);
+export type AgentToolName = z.infer<typeof AgentToolNameSchema>;
+
+export const ToolInputs = {
+  list_tabs: z.object({}),
+  open_tab: z.object({
+    url: z.string().min(1).optional(),
+    useAgentGroup: z.boolean().default(true),
+  }),
+  switch_tab: z.object({
+    tabId: z.number().int().positive(),
+  }),
+  close_tab: z.object({
+    tabId: z.number().int().positive(),
+  }),
+  navigate: z.object({
+    url: z.string().min(1),
+    tabId: z.number().int().positive().optional(),
+    useCurrentTab: z.boolean().default(false),
+  }),
+  read_page: z.object({
+    tabId: z.number().int().positive().optional(),
+    includeIframes: z.boolean().default(true),
+  }),
+  screenshot: z.object({
+    tabId: z.number().int().positive().optional(),
+    fullPage: z.boolean().default(false),
+  }),
+  click: z.object({
+    ref: z.string().min(1),
+    tabId: z.number().int().positive().optional(),
+    button: z.enum(["left", "right"]).default("left"),
+    doubleClick: z.boolean().default(false),
+    requiresApproval: z.boolean().optional(),
+    approvalReason: z.string().optional(),
+  }),
+  type_text: z.object({
+    ref: z.string().min(1),
+    text: z.string(),
+    tabId: z.number().int().positive().optional(),
+    clearFirst: z.boolean().default(true),
+    submit: z.boolean().default(false),
+    requiresApproval: z.boolean().optional(),
+    approvalReason: z.string().optional(),
+  }),
+  press_key: z.object({
+    key: z.string().min(1),
+    modifiers: z.array(z.enum(["Alt", "Control", "Meta", "Shift"])).default([]),
+    tabId: z.number().int().positive().optional(),
+    requiresApproval: z.boolean().optional(),
+    approvalReason: z.string().optional(),
+  }),
+  select_option: z.object({
+    ref: z.string().min(1),
+    value: z.string().min(1),
+    tabId: z.number().int().positive().optional(),
+  }),
+  scroll: z.object({
+    direction: z.enum(["up", "down", "left", "right"]),
+    amount: z.number().int().min(50).max(5000).default(500),
+    ref: z.string().optional(),
+    tabId: z.number().int().positive().optional(),
+  }),
+  wait_for: z.object({
+    ms: z.number().int().min(100).max(30000).optional(),
+    text: z.string().min(1).optional(),
+    tabId: z.number().int().positive().optional(),
+  }),
+  ask_user: z.object({
+    question: z.string().min(1),
+  }),
+  save_memory: z.object({
+    content: z.string().min(1).max(2000),
+  }),
+  finish: z.object({
+    summary: z.string().min(1),
+  }),
+} as const;
+
+export const PageElementSchema = z.object({
+  ref: z.string(),
+  tag: z.string(),
+  role: z.string().optional(),
+  type: z.string().optional(),
+  text: z.string(),
+  label: z.string().optional(),
+  placeholder: z.string().optional(),
+  value: z.string().optional(),
+  href: z.string().optional(),
+  disabled: z.boolean().optional(),
+  isSensitive: z.boolean().optional(),
+  framePath: z.array(z.number().int()).optional(),
+  rect: z.object({
+    x: z.number(),
+    y: z.number(),
+    width: z.number(),
+    height: z.number(),
+  }),
+});
+export type PageElement = z.infer<typeof PageElementSchema>;
+
+export const ReadPageResultSchema = z.object({
+  tabId: z.number().int(),
+  url: z.string(),
+  title: z.string(),
+  textContent: z.string(),
+  elements: z.array(PageElementSchema),
+});
+export type ReadPageResult = z.infer<typeof ReadPageResultSchema>;
