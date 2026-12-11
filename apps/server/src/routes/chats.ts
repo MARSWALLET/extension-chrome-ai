@@ -20,10 +20,25 @@ const UpdateChatBodySchema = z.object({
   browserId: z.uuid().nullable().optional(),
 });
 
+const ImageAttachmentSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(1).max(100),
+  dataBase64: z.string().min(1).max(15_000_000),
+});
+
 const SendMessageBodySchema = z.object({
   content: z.string().trim().min(1).max(10_000),
   browserId: z.uuid().nullable().optional(),
   browserMode: z.enum(["single", "all"]).default("single"),
+  images: z.array(ImageAttachmentSchema).max(5).optional(),
+});
+
+const ImageResponseBodySchema = z.object({
+  requestId: z.uuid(),
+  skipped: z.boolean().default(false),
+  fileName: z.string().trim().min(1).max(200).optional(),
+  mimeType: z.string().trim().min(1).max(100).optional(),
+  dataBase64: z.string().min(1).max(15_000_000).optional(),
 });
 
 function toChatDto(row: typeof schema.chats.$inferSelect): ChatDto {
@@ -185,7 +200,40 @@ export function registerChatRoutes(
     return reply.send({ deleted: true });
   });
 
-  app.post("/api/chats/:id/messages", async (request, reply) => {
+  app.post(
+    "/api/chats/:id/image-response",
+    { bodyLimit: 20 * 1024 * 1024 },
+    async (request, reply) => {
+      if (!(await requireAuth(request, reply, config))) return;
+
+      const parsed = ImageResponseBodySchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid image response payload" });
+      }
+
+      const resolved = hub.resolveUserImage(parsed.data.requestId, {
+        skipped: parsed.data.skipped || !parsed.data.dataBase64,
+        image:
+          !parsed.data.skipped && parsed.data.dataBase64
+            ? {
+                fileName: parsed.data.fileName ?? "image.png",
+                mimeType: parsed.data.mimeType ?? "image/png",
+                dataBase64: parsed.data.dataBase64,
+              }
+            : undefined,
+      });
+
+      if (!resolved) {
+        return reply.code(404).send({ error: "Image request already resolved or expired" });
+      }
+      return reply.send({ ok: true });
+    },
+  );
+
+  app.post(
+    "/api/chats/:id/messages",
+    { bodyLimit: 20 * 1024 * 1024 },
+    async (request, reply) => {
     if (!(await requireAuth(request, reply, config))) return;
 
     const params = UuidParamSchema.safeParse(request.params);
@@ -242,6 +290,7 @@ export function registerChatRoutes(
         chatId: chat.id,
         browserId: effectiveBrowserId,
         browserMode: parsed.data.browserMode,
+        initialImages: parsed.data.images,
         config,
         db,
         hub,

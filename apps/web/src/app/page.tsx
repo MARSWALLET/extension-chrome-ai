@@ -10,6 +10,7 @@ import {
   FileText,
   Globe,
   History,
+  ImagePlus,
   KeyRound,
   Layers,
   Loader2,
@@ -19,6 +20,7 @@ import {
   Pencil,
   RefreshCw,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
   X,
@@ -48,6 +50,36 @@ interface MessageDto {
   outputTokens: number;
   estimatedCostUsd: number;
   createdAt: string;
+}
+
+interface PendingImageUploadRequest {
+  chatId: string;
+  requestId: string;
+  prompt: string;
+  accept: string;
+}
+
+interface AttachedImage {
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+  previewUrl: string;
+}
+
+function fileToBase64(file: File): Promise<{ dataBase64: string; previewUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      const idx = dataUrl.indexOf(",");
+      resolve({
+        dataBase64: idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl,
+        previewUrl: dataUrl,
+      });
+    };
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
 }
 
 const ALL_BROWSERS_VALUE = "__all__";
@@ -97,12 +129,17 @@ export default function HomePage() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [activeRunSteps, setActiveRunSteps] = useState<ToolStepItem[]>([]);
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [pendingImageReq, setPendingImageReq] = useState<PendingImageUploadRequest | null>(null);
+  const [submittingImageResp, setSubmittingImageResp] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachImgInputRef = useRef<HTMLInputElement | null>(null);
+  const midRunImgInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
@@ -239,6 +276,13 @@ export default function HomePage() {
               }
               return [...prev, nextItem];
             });
+          } else if (msg.type === "image_upload_required" && msg.chatId === activeChatIdRef.current) {
+            setPendingImageReq({
+              chatId: msg.chatId,
+              requestId: msg.requestId,
+              prompt: msg.prompt,
+              accept: msg.accept ?? "image/*",
+            });
           }
         } catch {
           // Ignore invalid payloads
@@ -315,6 +359,13 @@ export default function HomePage() {
     setSending(true);
     setDraft("");
     setActiveRunSteps([]);
+    setPendingImageReq(null);
+    const imagesToSend = attachedImages.map(({ fileName, mimeType, dataBase64 }) => ({
+      fileName,
+      mimeType,
+      dataBase64,
+    }));
+    setAttachedImages([]);
 
     const browserMode = browserTarget === ALL_BROWSERS_VALUE ? "all" : "single";
     const browserId =
@@ -360,7 +411,12 @@ export default function HomePage() {
         steps?: ToolStepItem[];
       }>(`/api/chats/${chatId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content, browserId, browserMode }),
+        body: JSON.stringify({
+          content,
+          browserId,
+          browserMode,
+          ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+        }),
       });
 
       if (!res.ok || !res.data) {
@@ -389,6 +445,71 @@ export default function HomePage() {
       );
     } finally {
       setSending(false);
+      setPendingImageReq(null);
+    }
+  }
+
+  async function handleAttachPromptImages(e: React.ChangeEvent<HTMLInputElement>) {
+    const selected = e.target.files;
+    if (!selected || selected.length === 0) return;
+    try {
+      const added: AttachedImage[] = [];
+      for (const file of Array.from(selected).slice(0, 5)) {
+        const { dataBase64, previewUrl } = await fileToBase64(file);
+        added.push({
+          fileName: file.name,
+          mimeType: file.type || "image/png",
+          dataBase64,
+          previewUrl,
+        });
+      }
+      setAttachedImages((prev) => [...prev, ...added].slice(0, 5));
+    } finally {
+      if (attachImgInputRef.current) attachImgInputRef.current.value = "";
+    }
+  }
+
+  async function handleMidRunImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !pendingImageReq) return;
+    setSubmittingImageResp(true);
+    try {
+      const { dataBase64 } = await fileToBase64(file);
+      const res = await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingImageReq.requestId,
+          skipped: false,
+          fileName: file.name,
+          mimeType: file.type || "image/png",
+          dataBase64,
+        }),
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Failed to send image");
+      } else {
+        setPendingImageReq(null);
+      }
+    } finally {
+      setSubmittingImageResp(false);
+      if (midRunImgInputRef.current) midRunImgInputRef.current.value = "";
+    }
+  }
+
+  async function handleSkipMidRunImage() {
+    if (!pendingImageReq) return;
+    setSubmittingImageResp(true);
+    try {
+      await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingImageReq.requestId,
+          skipped: true,
+        }),
+      });
+      setPendingImageReq(null);
+    } finally {
+      setSubmittingImageResp(false);
     }
   }
 
@@ -483,6 +604,27 @@ export default function HomePage() {
         centered ? "max-w-2xl" : "max-w-3xl"
       }`}
     >
+      {attachedImages.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+          {attachedImages.map((img, i) => (
+            <div
+              key={`${img.fileName}-${i}`}
+              className="relative flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 py-1 pr-2 pl-1.5 text-xs"
+            >
+              <img src={img.previewUrl} alt={img.fileName} className="h-6 w-6 rounded object-cover" />
+              <span className="max-w-32 truncate">{img.fileName}</span>
+              <button
+                type="button"
+                onClick={() => setAttachedImages((prev) => prev.filter((_, idx) => idx !== i))}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <textarea
         ref={textareaRef}
         rows={centered ? 3 : 2}
@@ -550,6 +692,25 @@ export default function HomePage() {
           >
             <FileText className="h-3.5 w-3.5" />
             <span>{activeRefCount > 0 ? `${activeRefCount} .md ${activeRefCount === 1 ? "ref" : "refs"}` : "Add .md"}</span>
+          </button>
+
+          <input
+            ref={attachImgInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={handleAttachPromptImages}
+          />
+          <button
+            type="button"
+            onClick={() => attachImgInputRef.current?.click()}
+            disabled={sending}
+            title="Attach image for upload"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Image</span>
           </button>
         </div>
 
@@ -686,7 +847,50 @@ export default function HomePage() {
               <ToolCallGroup steps={activeRunSteps} isRunning={sending} defaultExpanded />
             )}
 
-            {sending && activeRunSteps.length === 0 && (
+            {pendingImageReq && (
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                    <ImagePlus className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                        Image requested (optional)
+                      </p>
+                      <p className="mt-0.5 text-sm text-foreground">{pendingImageReq.prompt}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={midRunImgInputRef}
+                        type="file"
+                        accept={pendingImageReq.accept}
+                        className="hidden"
+                        onChange={handleMidRunImageUpload}
+                      />
+                      <Button
+                        size="sm"
+                        onClick={() => midRunImgInputRef.current?.click()}
+                        disabled={submittingImageResp}
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {submittingImageResp ? "Uploading..." : "Upload Image"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleSkipMidRunImage()}
+                        disabled={submittingImageResp}
+                      >
+                        Skip (not required)
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {sending && activeRunSteps.length === 0 && !pendingImageReq && (
               <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                 <span>Thinking…</span>

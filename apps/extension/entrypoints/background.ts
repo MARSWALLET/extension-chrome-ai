@@ -296,18 +296,19 @@ async function handleToolCall(
             for (const el of collected) {
               if (seen.has(el)) continue;
               seen.add(el);
+              const tag = el.tagName.toLowerCase();
+              const inputEl = el as HTMLInputElement;
+              const isFileInput = tag === "input" && inputEl.type === "file";
               const rect = el.getBoundingClientRect();
-              if (rect.width <= 0 || rect.height <= 0) continue;
+              if (!isFileInput && (rect.width <= 0 || rect.height <= 0)) continue;
               const style = window.getComputedStyle(el);
-              if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") continue;
+              if (!isFileInput && (style.visibility === "hidden" || style.display === "none" || style.opacity === "0")) continue;
 
               idx += 1;
               if (idx > (isTop ? 120 : 30)) break;
               const ref = `${prefix}${idx}`;
               el.setAttribute("data-pba-ref", ref);
 
-              const inputEl = el as HTMLInputElement;
-              const tag = el.tagName.toLowerCase();
               const type = inputEl.type || undefined;
               const isSensitive = type === "password";
 
@@ -317,7 +318,10 @@ async function handleToolCall(
                 role: el.getAttribute("role") || undefined,
                 type,
                 text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 120),
-                label: el.getAttribute("aria-label") || el.getAttribute("title") || undefined,
+                label:
+                  el.getAttribute("aria-label") ||
+                  el.getAttribute("title") ||
+                  (isFileInput ? `File upload${inputEl.accept ? ` (${inputEl.accept})` : ""}` : undefined),
                 placeholder: inputEl.placeholder || undefined,
                 value: isSensitive ? undefined : (inputEl.value ? String(inputEl.value).slice(0, 120) : undefined),
                 href: (el as HTMLAnchorElement).href || undefined,
@@ -644,6 +648,65 @@ async function handleToolCall(
           ok: found,
           data: { text, found, elapsedMs: Date.now() - startedAt },
           error: found ? undefined : `Timed out waiting for text "${text}" after ${maxMs}ms.`,
+        });
+        return;
+      }
+      case "upload_file": {
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
+        const ref = String(msg.args.ref ?? "");
+        const fileName = String(msg.args.fileName ?? "image.png");
+        const mimeType = String(msg.args.mimeType ?? "image/png");
+        const dataBase64 = String(msg.args.dataBase64 ?? "");
+
+        const results = await browser.scripting.executeScript({
+          target: { tabId: targetTabId, allFrames: true },
+          args: [ref, fileName, mimeType, dataBase64],
+          func: (elRef: string, name: string, type: string, b64: string) => {
+            const findInRoot = (root: Document | ShadowRoot): HTMLElement | null => {
+              const direct = root.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+              if (direct) return direct;
+              for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+                if (host.shadowRoot) {
+                  const nested = findInRoot(host.shadowRoot);
+                  if (nested) return nested;
+                }
+              }
+              return null;
+            };
+            let el = findInRoot(document);
+            if (!el) return null;
+            if (!(el instanceof HTMLInputElement && el.type === "file")) {
+              const nestedInput = el.querySelector<HTMLInputElement>('input[type="file"]');
+              if (nestedInput) {
+                el = nestedInput;
+              } else {
+                return { ok: false, error: `Element "${elRef}" is not a file input (<input type="file">).` };
+              }
+            }
+            const binary = atob(b64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            const file = new File([bytes], name, { type });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            (el as HTMLInputElement).files = dt.files;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return { ok: true, ref: elRef, fileName: name, sizeBytes: bytes.length };
+          },
+        });
+
+        const match = results.map((r) => r.result).find(Boolean) as { ok: boolean; error?: string } | undefined;
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: Boolean(match?.ok),
+          data: match,
+          error: match?.error ?? (match ? undefined : `File input "${ref}" not found. Call read_page first.`),
         });
         return;
       }

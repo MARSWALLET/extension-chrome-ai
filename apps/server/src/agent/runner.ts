@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import { BrowserToolNameSchema, type BrowserToolName } from "@agent/shared";
 import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
-import type { WsHub } from "../ws/hub.js";
+import type { UploadedImagePayload, WsHub } from "../ws/hub.js";
 
 interface ChatCompletionMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -268,6 +268,48 @@ function buildToolDefinitions(multiBrowser: boolean) {
         },
       },
     },
+    {
+      type: "function",
+      function: {
+        name: "request_image",
+        description:
+          "Ask the user to optionally upload an image when a form or task needs one. The user may upload an image (returning an imageId) or click Skip (not required). If skipped, continue the task without uploading an image.",
+        parameters: {
+          type: "object",
+          properties: {
+            prompt: {
+              type: "string",
+              description: "Short message telling the user what image is needed (e.g. 'Upload a cover image for the post (optional)').",
+            },
+            accept: {
+              type: "string",
+              description: "Accepted MIME types (default 'image/*').",
+            },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "upload_file",
+        description:
+          "Upload an image previously provided by the user (using its imageId from their message or from request_image) into a file input (<input type='file'>) element ref from read_page.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            ref: { type: "string", description: "File input element ref from read_page" },
+            imageId: { type: "string", description: "Image ID (e.g. img_1) provided by the user or returned by request_image" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["ref", "imageId"],
+          additionalProperties: false,
+        },
+      },
+    },
   ];
 }
 
@@ -286,14 +328,22 @@ export async function runAgentTurn(params: {
   chatId: string;
   browserId: string | null;
   browserMode?: "single" | "all";
+  initialImages?: UploadedImagePayload[];
   config: ServerConfig;
   db: Database;
   hub: WsHub;
 }): Promise<RunAgentResult> {
-  const { chatId, browserId, browserMode = "single", config, db, hub } = params;
+  const { chatId, browserId, browserMode = "single", initialImages = [], config, db, hub } = params;
 
   if (!config.DEEPSEEK_API_KEY) {
     throw new Error("DEEPSEEK_API_KEY is not configured on the server.");
+  }
+
+  const availableImages = new Map<string, UploadedImagePayload>();
+  let imageCounter = 0;
+  for (const img of initialImages) {
+    imageCounter += 1;
+    availableImages.set(`img_${imageCounter}`, img);
   }
 
   const historyRows = await db
@@ -386,8 +436,15 @@ export async function runAgentTurn(params: {
     ].join("\n");
   }
 
+  const imageHintBlock =
+    availableImages.size > 0
+      ? `\n\n## Attached Images Ready for Upload\nThe user attached these images that you can upload to any <input type="file"> using upload_file(ref, imageId):\n${Array.from(availableImages.entries())
+          .map(([id, img]) => `- ${id}: ${img.fileName} (${img.mimeType})`)
+          .join("\n")}`
+      : `\n\nIf a page or task needs an image upload and the user hasn't provided one yet, call request_image(prompt) to ask them. The user can upload an image or click Skip; if they skip, continue the task without uploading an image.`;
+
   const conversation: ChatCompletionMessage[] = [
-    { role: "system", content: `${systemPrompt}${referenceBlock}` },
+    { role: "system", content: `${systemPrompt}${referenceBlock}${imageHintBlock}` },
     ...historyRows.slice(-20).map((m) => ({
       role: m.role as "user" | "assistant",
       content: m.content,
@@ -500,7 +557,64 @@ export async function runAgentTurn(params: {
         let resultError: string | undefined;
         let screenshotDataUrl: string | undefined;
 
-        if (!parsedTool.success || !requestedBrowserId) {
+        if (toolNameRaw === "request_image") {
+          const promptText =
+            typeof parsedArgs.prompt === "string" && parsedArgs.prompt.trim()
+              ? parsedArgs.prompt.trim()
+              : "Please upload an image (or click Skip to continue without one).";
+          const accept = typeof parsedArgs.accept === "string" ? parsedArgs.accept : "image/*";
+
+          const userRes = await hub.requestUserImage(
+            chatId,
+            runId ?? "chat",
+            promptText,
+            accept,
+          );
+
+          if (userRes.skipped || !userRes.image) {
+            resultOk = true;
+            resultData = {
+              skipped: true,
+              message: "User skipped image upload. Continue the task without uploading an image.",
+            };
+          } else {
+            imageCounter += 1;
+            const imageId = `img_${imageCounter}`;
+            availableImages.set(imageId, userRes.image);
+            resultOk = true;
+            resultData = {
+              skipped: false,
+              imageId,
+              fileName: userRes.image.fileName,
+              mimeType: userRes.image.mimeType,
+            };
+          }
+        } else if (toolNameRaw === "upload_file") {
+          const imageId = typeof toolArgsWithoutBrowser.imageId === "string" ? toolArgsWithoutBrowser.imageId : "";
+          const storedImg = availableImages.get(imageId);
+          if (!storedImg) {
+            resultError = `Image "${imageId}" not found. Call request_image first to ask the user for an image.`;
+          } else if (!requestedBrowserId) {
+            resultError = "No online browser available for upload_file.";
+          } else {
+            displayArgs.fileName = storedImg.fileName;
+            const toolRes = await hub.callBrowserTool(
+              requestedBrowserId,
+              "upload_file",
+              {
+                ref: toolArgsWithoutBrowser.ref,
+                fileName: storedImg.fileName,
+                mimeType: storedImg.mimeType,
+                dataBase64: storedImg.dataBase64,
+                ...(toolArgsWithoutBrowser.tabId !== undefined ? { tabId: toolArgsWithoutBrowser.tabId } : {}),
+              },
+              runId ?? undefined,
+            );
+            resultOk = toolRes.ok;
+            resultData = toolRes.data;
+            resultError = toolRes.error;
+          }
+        } else if (!parsedTool.success || !requestedBrowserId) {
           resultError = `Tool "${toolNameRaw}" is not available.`;
         } else {
           const toolRes = await hub.callBrowserTool(

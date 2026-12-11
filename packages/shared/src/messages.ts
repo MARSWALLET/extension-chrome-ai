@@ -143,6 +143,14 @@ export const ServerToWebMessageSchema = z.discriminatedUnion("type", [
     question: z.string(),
   }),
   z.object({
+    type: z.literal("image_upload_required"),
+    chatId: z.uuid(),
+    runId: z.string(),
+    requestId: z.uuid(),
+    prompt: z.string(),
+    accept: z.string().optional(),
+  }),
+  z.object({
     type: z.literal("memory_saved"),
     chatId: z.uuid(),
     memoryId: z.uuid(),

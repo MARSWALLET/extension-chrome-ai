@@ -36,6 +36,7 @@ export const BrowserToolNameSchema = z.enum([
   "select_option",
   "scroll",
   "wait_for",
+  "upload_file",
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 
@@ -115,6 +116,13 @@ export const ToolInputs = {
   wait_for: z.object({
     ms: z.number().int().min(100).max(30000).optional(),
     text: z.string().min(1).optional(),
+    tabId: z.number().int().positive().optional(),
+  }),
+  upload_file: z.object({
+    ref: z.string().min(1),
+    fileName: z.string().min(1),
+    mimeType: z.string().min(1),
+    dataBase64: z.string().min(1),
     tabId: z.number().int().positive().optional(),
   }),
   ask_user: z.object({

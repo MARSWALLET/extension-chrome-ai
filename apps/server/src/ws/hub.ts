@@ -65,20 +65,72 @@ export interface BrowserToolCallResult {
   screenshotBase64?: string;
 }
 
+export interface UploadedImagePayload {
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export interface UserImageResponse {
+  skipped: boolean;
+  image?: UploadedImagePayload;
+}
+
 interface PendingToolCall {
   browserId: string;
   resolve: (result: BrowserToolCallResult) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingImageRequest {
+  resolve: (result: UserImageResponse) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class WsHub {
   private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
+  private readonly pendingImageRequests = new Map<string, PendingImageRequest>();
   private readonly webClients = new Set<WebSocket>();
   private readonly extensionWss = new WebSocketServer({ noServer: true });
   private readonly webWss = new WebSocketServer({ noServer: true });
 
   constructor(private readonly db: Database) {}
+
+  requestUserImage(
+    chatId: string,
+    runId: string,
+    prompt: string,
+    accept = "image/*",
+    timeoutMs = 300_000,
+  ): Promise<UserImageResponse> {
+    const requestId = randomUUID();
+    return new Promise<UserImageResponse>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingImageRequests.delete(requestId);
+        resolve({ skipped: true });
+      }, timeoutMs);
+
+      this.pendingImageRequests.set(requestId, { resolve, timer });
+      this.broadcastToWeb({
+        type: "image_upload_required",
+        chatId,
+        runId,
+        requestId,
+        prompt,
+        accept,
+      });
+    });
+  }
+
+  resolveUserImage(requestId: string, response: UserImageResponse): boolean {
+    const pending = this.pendingImageRequests.get(requestId);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.pendingImageRequests.delete(requestId);
+    pending.resolve(response);
+    return true;
+  }
 
   isBrowserOnline(browserId: string): boolean {
     const entry = this.extensions.get(browserId);

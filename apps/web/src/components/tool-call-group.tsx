@@ -10,11 +10,13 @@ import {
   Clock,
   Eye,
   Globe,
+  ImagePlus,
   Keyboard,
   Layers,
   ListChecks,
   Loader2,
   MousePointerClick,
+  Upload,
   Wrench,
   X,
   XCircle,
@@ -57,6 +59,10 @@ function getToolIcon(toolName: string) {
       return ArrowUpDown;
     case "wait_for":
       return Clock;
+    case "request_image":
+      return ImagePlus;
+    case "upload_file":
+      return Upload;
     default:
       return Wrench;
   }
@@ -123,6 +129,21 @@ function describeTool(toolName: string, args: Record<string, unknown>): { title:
       return {
         title: args.text ? "Waited for text" : "Waited",
         detail: args.text ? `"${String(args.text)}"` : args.ms ? `${args.ms}ms` : undefined,
+      };
+    case "request_image":
+      return {
+        title: "Asked for image",
+        detail: typeof args.prompt === "string" ? args.prompt.slice(0, 48) : undefined,
+      };
+    case "upload_file":
+      return {
+        title: "Uploaded file",
+        detail: [
+          typeof args.fileName === "string" ? args.fileName : undefined,
+          typeof args.ref === "string" ? `→ ${args.ref}` : undefined,
+        ]
+          .filter(Boolean)
+          .join(" "),
       };
     default:
       return { title: toolName };
