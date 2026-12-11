@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ChatDto } from "@agent/shared";
 import type { ServerConfig } from "../config.js";
@@ -72,6 +72,40 @@ export function registerChatRoutes(
   db: Database,
   hub: WsHub,
 ) {
+  app.get("/api/bootstrap", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    const [browserRows, chatRows, refCountRows, emailCountRows, schedCountRows] = await Promise.all([
+      db.select().from(schema.browsers).orderBy(desc(schema.browsers.createdAt)),
+      db.select().from(schema.chats).orderBy(desc(schema.chats.updatedAt)).limit(50),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.mdFiles)
+        .where(eq(schema.mdFiles.inLibrary, true)),
+      db.select({ count: sql<number>`count(*)::int` }).from(schema.emails),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.scheduledTasks)
+        .where(eq(schema.scheduledTasks.enabled, true)),
+    ]);
+
+    return reply.send({
+      authenticated: true,
+      browsers: browserRows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        online: hub.isBrowserOnline(row.id),
+        lastSeenAt: row.lastSeenAt ? row.lastSeenAt.toISOString() : null,
+        pairedAt: row.createdAt.toISOString(),
+        revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+      })),
+      chats: chatRows.map(toChatDto),
+      activeRefCount: refCountRows[0]?.count ?? 0,
+      emailCount: emailCountRows[0]?.count ?? 0,
+      activeScheduleCount: schedCountRows[0]?.count ?? 0,
+    });
+  });
+
   app.get("/api/chats", async (request, reply) => {
     if (!(await requireAuth(request, reply, config))) return;
 
@@ -125,23 +159,34 @@ export function registerChatRoutes(
       return reply.code(404).send({ error: "Chat not found" });
     }
 
-    const msgRows = await db
-      .select()
-      .from(schema.messages)
-      .where(eq(schema.messages.chatId, chat.id))
-      .orderBy(asc(schema.messages.createdAt));
-
-    const runRows = await db
-      .select()
-      .from(schema.agentRuns)
-      .where(eq(schema.agentRuns.chatId, chat.id))
-      .orderBy(asc(schema.agentRuns.createdAt));
+    const [msgRows, runRows] = await Promise.all([
+      db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.chatId, chat.id))
+        .orderBy(asc(schema.messages.createdAt)),
+      db
+        .select({ id: schema.agentRuns.id })
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.chatId, chat.id))
+        .orderBy(asc(schema.agentRuns.createdAt)),
+    ]);
 
     const runIds = runRows.map((r) => r.id);
     const stepRows =
       runIds.length > 0
         ? await db
-            .select()
+            .select({
+              id: schema.actionSteps.id,
+              runId: schema.actionSteps.runId,
+              stepIndex: schema.actionSteps.stepIndex,
+              toolName: schema.actionSteps.toolName,
+              argsJson: schema.actionSteps.argsJson,
+              resultJson: schema.actionSteps.resultJson,
+              hasScreenshot: sql<boolean>`${schema.actionSteps.screenshotDataUrl} IS NOT NULL`,
+              error: schema.actionSteps.error,
+              createdAt: schema.actionSteps.createdAt,
+            })
             .from(schema.actionSteps)
             .where(inArray(schema.actionSteps.runId, runIds))
             .orderBy(asc(schema.actionSteps.createdAt))
@@ -166,11 +211,46 @@ export function registerChatRoutes(
         toolName: s.toolName,
         args: s.argsJson,
         result: s.resultJson,
-        screenshotDataUrl: s.screenshotDataUrl,
+        screenshotUrl: s.hasScreenshot ? `/api/chats/${chat.id}/steps/${s.id}/screenshot` : null,
         error: s.error,
         createdAt: s.createdAt.toISOString(),
       })),
     });
+  });
+
+  app.get("/api/chats/:id/steps/:stepId/screenshot", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    const params = z.object({ id: z.uuid(), stepId: z.uuid() }).safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: "Invalid ID" });
+    }
+
+    const [row] = await db
+      .select({ screenshotDataUrl: schema.actionSteps.screenshotDataUrl })
+      .from(schema.actionSteps)
+      .innerJoin(schema.agentRuns, eq(schema.actionSteps.runId, schema.agentRuns.id))
+      .where(
+        and(
+          eq(schema.actionSteps.id, params.data.stepId),
+          eq(schema.agentRuns.chatId, params.data.id),
+        ),
+      )
+      .limit(1);
+
+    if (!row?.screenshotDataUrl) {
+      return reply.code(404).send({ error: "Screenshot not found" });
+    }
+
+    const match = row.screenshotDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    const mimeType = match?.[1] ?? "image/png";
+    const base64 = match?.[2] ?? row.screenshotDataUrl;
+    const buffer = Buffer.from(base64, "base64");
+
+    return reply
+      .header("Content-Type", mimeType)
+      .header("Cache-Control", "private, max-age=86400, immutable")
+      .send(buffer);
   });
 
   app.patch("/api/chats/:id", async (request, reply) => {

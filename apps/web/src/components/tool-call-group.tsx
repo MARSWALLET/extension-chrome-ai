@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { getApiUrl } from "@/lib/api";
 import {
   ArrowUpDown,
   Bookmark,
@@ -38,8 +39,15 @@ export interface ToolStepItem {
   status?: "started" | "completed" | "failed" | "awaiting_approval";
   result?: unknown;
   screenshotDataUrl?: string | null;
+  screenshotUrl?: string | null;
   error?: string | null;
   createdAt?: string;
+}
+
+function resolveScreenshotSrc(step: ToolStepItem): string | null {
+  if (step.screenshotDataUrl) return step.screenshotDataUrl;
+  if (step.screenshotUrl) return `${getApiUrl().replace(/\/$/, "")}${step.screenshotUrl}`;
+  return null;
 }
 
 function getToolIcon(toolName: string) {
@@ -212,7 +220,9 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   const activeStep = steps.find((s) => s.status === "started");
   const failedCount = steps.filter((s) => s.status === "failed" || Boolean(s.error)).length;
   const activeDesc = activeStep ? describeTool(activeStep.toolName, activeStep.args) : null;
-  const screenshotSteps = steps.filter((s) => Boolean(s.screenshotDataUrl));
+  const screenshotSteps = steps
+    .map((s) => ({ step: s, src: resolveScreenshotSrc(s) }))
+    .filter((item): item is { step: ToolStepItem; src: string } => Boolean(item.src));
 
   return (
     <div className="my-1.5">
@@ -309,15 +319,16 @@ export const ToolCallGroup = memo(function ToolCallGroup({
                           </span>
                         </div>
                       )}
-                      {step.screenshotDataUrl && (
+                      {resolveScreenshotSrc(step) && (
                         <button
                           type="button"
-                          onClick={() => setLightboxSrc(step.screenshotDataUrl!)}
+                          onClick={() => setLightboxSrc(resolveScreenshotSrc(step)!)}
                           className="block overflow-hidden rounded-lg border border-border/80 shadow-xs transition-opacity hover:opacity-90"
                         >
                           <img
-                            src={step.screenshotDataUrl}
+                            src={resolveScreenshotSrc(step)!}
                             alt="Browser screenshot"
+                            loading="lazy"
                             className="max-h-52 w-auto object-contain"
                           />
                         </button>
@@ -333,7 +344,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
 
       {screenshotSteps.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2.5">
-          {screenshotSteps.map((shot) => {
+          {screenshotSteps.map(({ step: shot, src }) => {
             const browserTag = typeof shot.args._browser === "string" ? shot.args._browser : null;
             const shotMeta =
               shot.result && typeof shot.result === "object"
@@ -344,13 +355,14 @@ export const ToolCallGroup = memo(function ToolCallGroup({
               <button
                 key={`inline-${shot.id}`}
                 type="button"
-                onClick={() => setLightboxSrc(shot.screenshotDataUrl!)}
+                onClick={() => setLightboxSrc(src)}
                 className="group relative w-full max-w-sm select-none overflow-hidden rounded-xl border border-border bg-card text-left shadow-xs transition-all hover:border-primary/40 hover:shadow-sm cursor-pointer sm:w-auto sm:max-w-xs"
               >
                 <div className="relative bg-muted/30">
                   <img
-                    src={shot.screenshotDataUrl!}
+                    src={src}
                     alt={caption}
+                    loading="lazy"
                     draggable={false}
                     className="max-h-56 w-full object-contain sm:max-h-48"
                   />

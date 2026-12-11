@@ -1,6 +1,7 @@
 import {
   boolean,
   doublePrecision,
+  index,
   integer,
   jsonb,
   pgEnum,
@@ -56,50 +57,62 @@ export const chats = pgTable("chats", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const messages = pgTable("messages", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  chatId: uuid("chat_id")
-    .notNull()
-    .references(() => chats.id, { onDelete: "cascade" }),
-  role: messageRoleEnum("role").notNull(),
-  content: text("content").notNull(),
-  inputTokens: integer("input_tokens").default(0).notNull(),
-  outputTokens: integer("output_tokens").default(0).notNull(),
-  estimatedCostUsd: doublePrecision("estimated_cost_usd").default(0).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    role: messageRoleEnum("role").notNull(),
+    content: text("content").notNull(),
+    inputTokens: integer("input_tokens").default(0).notNull(),
+    outputTokens: integer("output_tokens").default(0).notNull(),
+    estimatedCostUsd: doublePrecision("estimated_cost_usd").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("messages_chat_created_idx").on(table.chatId, table.createdAt)],
+);
 
-export const agentRuns = pgTable("agent_runs", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  chatId: uuid("chat_id")
-    .notNull()
-    .references(() => chats.id, { onDelete: "cascade" }),
-  browserId: uuid("browser_id")
-    .notNull()
-    .references(() => browsers.id, { onDelete: "cascade" }),
-  status: runStatusEnum("status").default("running").notNull(),
-  maxSteps: integer("max_steps").default(25).notNull(),
-  currentStep: integer("current_step").default(0).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  endedAt: timestamp("ended_at", { withTimezone: true }),
-});
+export const agentRuns = pgTable(
+  "agent_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    browserId: uuid("browser_id")
+      .notNull()
+      .references(() => browsers.id, { onDelete: "cascade" }),
+    status: runStatusEnum("status").default("running").notNull(),
+    maxSteps: integer("max_steps").default(25).notNull(),
+    currentStep: integer("current_step").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (table) => [index("agent_runs_chat_created_idx").on(table.chatId, table.createdAt)],
+);
 
-export const actionSteps = pgTable("action_steps", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  runId: uuid("run_id")
-    .notNull()
-    .references(() => agentRuns.id, { onDelete: "cascade" }),
-  stepIndex: integer("step_index").notNull(),
-  toolName: text("tool_name").notNull(),
-  argsJson: jsonb("args_json").$type<Record<string, unknown>>().notNull(),
-  resultJson: jsonb("result_json").$type<unknown>(),
-  screenshotDataUrl: text("screenshot_data_url"),
-  requiresApproval: boolean("requires_approval").default(false).notNull(),
-  approvalStatus: approvalStatusEnum("approval_status").default("none").notNull(),
-  approvalReason: text("approval_reason"),
-  error: text("error"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const actionSteps = pgTable(
+  "action_steps",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => agentRuns.id, { onDelete: "cascade" }),
+    stepIndex: integer("step_index").notNull(),
+    toolName: text("tool_name").notNull(),
+    argsJson: jsonb("args_json").$type<Record<string, unknown>>().notNull(),
+    resultJson: jsonb("result_json").$type<unknown>(),
+    screenshotDataUrl: text("screenshot_data_url"),
+    requiresApproval: boolean("requires_approval").default(false).notNull(),
+    approvalStatus: approvalStatusEnum("approval_status").default("none").notNull(),
+    approvalReason: text("approval_reason"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("action_steps_run_created_idx").on(table.runId, table.createdAt)],
+);
 
 export const memories = pgTable("memories", {
   id: uuid("id").defaultRandom().primaryKey(),

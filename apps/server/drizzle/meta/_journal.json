@@ -15,6 +15,13 @@
       "when": 1796989155706,
       "tag": "0001_simple_bloodscream",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796999459618,
+      "tag": "0002_safe_rafael_vega",
+      "breakpoints": true
     }
   ]
 }
