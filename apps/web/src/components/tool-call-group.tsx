@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpDown,
   Bookmark,
@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   Eye,
   Globe,
   HelpCircle,
@@ -18,6 +19,7 @@ import {
   ListChecks,
   Loader2,
   Mail,
+  Maximize2,
   MousePointerClick,
   Send,
   Upload,
@@ -195,11 +197,21 @@ export function ToolCallGroup({
   const [openStepId, setOpenStepId] = useState<string | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!lightboxSrc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxSrc(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxSrc]);
+
   if (steps.length === 0) return null;
 
   const activeStep = steps.find((s) => s.status === "started");
   const failedCount = steps.filter((s) => s.status === "failed" || Boolean(s.error)).length;
   const activeDesc = activeStep ? describeTool(activeStep.toolName, activeStep.args) : null;
+  const screenshotSteps = steps.filter((s) => Boolean(s.screenshotDataUrl));
 
   return (
     <div className="my-1.5">
@@ -318,16 +330,89 @@ export function ToolCallGroup({
         </div>
       )}
 
+      {screenshotSteps.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2.5">
+          {screenshotSteps.map((shot) => {
+            const browserTag = typeof shot.args._browser === "string" ? shot.args._browser : null;
+            const shotMeta =
+              shot.result && typeof shot.result === "object"
+                ? (shot.result as { title?: string; url?: string })
+                : null;
+            const caption = shotMeta?.title || shotMeta?.url || browserTag || "Screenshot";
+            return (
+              <button
+                key={`inline-${shot.id}`}
+                type="button"
+                onClick={() => setLightboxSrc(shot.screenshotDataUrl!)}
+                className="group relative w-full max-w-sm overflow-hidden rounded-xl border border-border bg-card text-left shadow-xs transition-all hover:border-primary/40 hover:shadow-sm cursor-pointer sm:w-auto sm:max-w-xs"
+              >
+                <div className="relative bg-muted/30">
+                  <img
+                    src={shot.screenshotDataUrl!}
+                    alt={caption}
+                    className="max-h-56 w-full object-contain sm:max-h-48"
+                  />
+                  <span className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white opacity-90 transition-opacity group-hover:opacity-100">
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-border/70 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                  <span className="truncate font-medium">{caption}</span>
+                  {browserTag && (
+                    <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                      {browserTag}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {lightboxSrc && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-black/90 backdrop-blur-xs"
           onClick={() => setLightboxSrc(null)}
         >
-          <img
-            src={lightboxSrc}
-            alt="Full screenshot"
-            className="max-h-[90vh] max-w-[90vw] rounded-xl border border-white/15 shadow-2xl"
-          />
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 px-4 py-3 text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="text-xs font-medium text-white/80">Screenshot</span>
+            <div className="flex items-center gap-2">
+              <a
+                href={lightboxSrc}
+                download={`screenshot-${Date.now()}.png`}
+                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-medium text-white hover:bg-white/25"
+              >
+                <Download className="h-4 w-4" />
+                <span>Save</span>
+              </a>
+              <button
+                type="button"
+                aria-label="Close screenshot"
+                onClick={() => setLightboxSrc(null)}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-1 items-center justify-center overflow-auto p-3 sm:p-6"
+            style={{ touchAction: "pinch-zoom pan-x pan-y" }}
+          >
+            <img
+              src={lightboxSrc}
+              alt="Full screenshot"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-full max-w-full rounded-lg border border-white/15 object-contain shadow-2xl"
+            />
+          </div>
         </div>
       )}
     </div>
