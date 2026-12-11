@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { FastifyInstance } from "fastify";
 import { and, eq, gt, isNull } from "drizzle-orm";
@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import {
   ExtensionToServerMessageSchema,
   WebToServerMessageSchema,
+  type BrowserToolName,
   type ServerToExtensionMessage,
   type ServerToWebMessage,
 } from "@agent/shared";
@@ -57,8 +58,22 @@ function sendJson(ws: WebSocket, payload: ServerToExtensionMessage | ServerToWeb
   }
 }
 
+export interface BrowserToolCallResult {
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+  screenshotBase64?: string;
+}
+
+interface PendingToolCall {
+  browserId: string;
+  resolve: (result: BrowserToolCallResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class WsHub {
   private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
+  private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private readonly webClients = new Set<WebSocket>();
   private readonly extensionWss = new WebSocketServer({ noServer: true });
   private readonly webWss = new WebSocketServer({ noServer: true });
@@ -68,6 +83,36 @@ export class WsHub {
   isBrowserOnline(browserId: string): boolean {
     const entry = this.extensions.get(browserId);
     return Boolean(entry && entry.ws.readyState === WebSocket.OPEN);
+  }
+
+  callBrowserTool(
+    browserId: string,
+    tool: BrowserToolName,
+    args: Record<string, unknown>,
+    runId?: string,
+    timeoutMs = 30_000,
+  ): Promise<BrowserToolCallResult> {
+    const entry = this.extensions.get(browserId);
+    if (!entry || entry.ws.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({ ok: false, error: "Selected browser is offline." });
+    }
+
+    const requestId = randomUUID();
+    return new Promise<BrowserToolCallResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingToolCalls.delete(requestId);
+        resolve({ ok: false, error: `Browser tool "${tool}" timed out after ${timeoutMs}ms.` });
+      }, timeoutMs);
+
+      this.pendingToolCalls.set(requestId, { browserId, resolve, timer });
+      sendJson(entry.ws, {
+        type: "tool_call",
+        requestId,
+        runId,
+        tool,
+        args,
+      });
+    });
   }
 
   broadcastToWeb(message: ServerToWebMessage): void {
@@ -318,6 +363,21 @@ export class WsHub {
           return;
         }
 
+        if (msg.type === "tool_result") {
+          const pending = this.pendingToolCalls.get(msg.requestId);
+          if (pending) {
+            clearTimeout(pending.timer);
+            this.pendingToolCalls.delete(msg.requestId);
+            pending.resolve({
+              ok: msg.ok,
+              data: msg.data,
+              error: msg.error,
+              screenshotBase64: msg.screenshotBase64,
+            });
+          }
+          return;
+        }
+
         if (msg.type === "ping") {
           sendJson(ws, { type: "pong", ts: msg.ts });
           if (authedBrowserId) {
@@ -342,6 +402,13 @@ export class WsHub {
       const current = this.extensions.get(authedBrowserId);
       if (current && current.ws === ws) {
         this.extensions.delete(authedBrowserId);
+        for (const [reqId, pending] of this.pendingToolCalls.entries()) {
+          if (pending.browserId === authedBrowserId) {
+            clearTimeout(pending.timer);
+            this.pendingToolCalls.delete(reqId);
+            pending.resolve({ ok: false, error: "Browser disconnected during tool call." });
+          }
+        }
         const now = new Date();
         void this.db
           .update(schema.browsers)

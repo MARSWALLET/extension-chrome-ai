@@ -1,0 +1,43 @@
+"use client";
+
+import { useMemo } from "react";
+import { Marked } from "marked";
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+const markedInstance = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    html({ text }) {
+      return escapeHtml(text);
+    },
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const safeHref = href && /^(https?:|mailto:|\/)/i.test(href) ? escapeHtml(href) : "#";
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+      return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 text-primary hover:opacity-80">${text}</a>`;
+    },
+  },
+});
+
+export function Markdown({ content }: { content: string }) {
+  const html = useMemo(() => {
+    const rendered = markedInstance.parse(content);
+    return typeof rendered === "string" ? rendered : "";
+  }, [content]);
+
+  return (
+    <div
+      className="markdown-body text-sm leading-relaxed break-words [&>p]:my-2 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul]:my-2 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:my-2 [&>ol]:list-decimal [&>ol]:pl-5 [&_li]:my-0.5 [&>h1]:mt-3 [&>h1]:mb-1.5 [&>h1]:text-base [&>h1]:font-semibold [&>h2]:mt-3 [&>h2]:mb-1.5 [&>h2]:text-sm [&>h2]:font-semibold [&>h3]:mt-2 [&>h3]:mb-1 [&>h3]:text-sm [&>h3]:font-medium [&>pre]:my-2 [&>pre]:overflow-x-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&>pre_code]:bg-transparent [&>pre_code]:p-0 [&>blockquote]:my-2 [&>blockquote]:border-l-2 [&>blockquote]:border-border [&>blockquote]:pl-3 [&>blockquote]:text-muted-foreground [&>table]:my-2 [&>table]:w-full [&>table]:border-collapse [&>table]:text-xs [&_th]:border [&_th]:border-border [&_th]:bg-muted/60 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}

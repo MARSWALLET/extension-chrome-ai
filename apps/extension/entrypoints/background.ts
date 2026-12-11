@@ -86,6 +86,17 @@ function closeSocket() {
   }
 }
 
+async function resolveTargetTabId(tabId?: unknown): Promise<number> {
+  if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0) {
+    return tabId;
+  }
+  const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (active?.id) return active.id;
+  const [anyTab] = await browser.tabs.query({});
+  if (anyTab?.id) return anyTab.id;
+  throw new Error("No open browser tab found.");
+}
+
 async function handleToolCall(
   ws: WebSocket,
   msg: Extract<ServerToExtensionMessage, { type: "tool_call" }>,
@@ -172,12 +183,224 @@ async function handleToolCall(
         });
         return;
       }
+      case "read_page": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const [execRes] = await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          func: () => {
+            const interactiveSelector =
+              'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]';
+            const nodes = Array.from(document.querySelectorAll<HTMLElement>(interactiveSelector));
+            const elements: Array<Record<string, unknown>> = [];
+            let idx = 0;
+
+            for (const el of nodes) {
+              const rect = el.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const style = window.getComputedStyle(el);
+              if (style.visibility === "hidden" || style.display === "none") continue;
+
+              idx += 1;
+              if (idx > 120) break;
+              const ref = `e${idx}`;
+              el.setAttribute("data-pba-ref", ref);
+
+              const inputEl = el as HTMLInputElement;
+              const tag = el.tagName.toLowerCase();
+              const type = inputEl.type || undefined;
+              const isSensitive = type === "password";
+
+              elements.push({
+                ref,
+                tag,
+                role: el.getAttribute("role") || undefined,
+                type,
+                text: (el.innerText || el.textContent || "").trim().slice(0, 120),
+                label: el.getAttribute("aria-label") || undefined,
+                placeholder: inputEl.placeholder || undefined,
+                value: isSensitive ? undefined : (inputEl.value ? String(inputEl.value).slice(0, 120) : undefined),
+                href: (el as HTMLAnchorElement).href || undefined,
+                disabled: Boolean((el as HTMLButtonElement).disabled),
+                isSensitive,
+              });
+            }
+
+            const textContent = (document.body?.innerText || "").replace(/\s+\n/g, "\n").trim().slice(0, 8000);
+            return {
+              url: window.location.href,
+              title: document.title,
+              textContent,
+              elements,
+            };
+          },
+        });
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: true,
+          data: { tabId: targetTabId, ...(execRes?.result as Record<string, unknown>) },
+        });
+        return;
+      }
+      case "click": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const ref = String(msg.args.ref ?? "");
+        const doubleClick = Boolean(msg.args.doubleClick);
+        const [execRes] = await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          args: [ref, doubleClick],
+          func: (elRef: string, dbl: boolean) => {
+            const el = document.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+            if (!el) return { ok: false, error: `Element "${elRef}" not found. Call read_page first.` };
+            el.scrollIntoView({ behavior: "instant", block: "center" });
+            el.focus();
+            el.click();
+            if (dbl) {
+              el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+            }
+            return { ok: true, ref: elRef, tag: el.tagName.toLowerCase() };
+          },
+        });
+        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: Boolean(res?.ok),
+          data: res,
+          error: res?.error,
+        });
+        return;
+      }
+      case "type_text": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const ref = String(msg.args.ref ?? "");
+        const text = String(msg.args.text ?? "");
+        const clearFirst = msg.args.clearFirst !== false;
+        const submit = Boolean(msg.args.submit);
+        const [execRes] = await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          args: [ref, text, clearFirst, submit],
+          func: (elRef: string, value: string, clear: boolean, shouldSubmit: boolean) => {
+            const el = document.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+            if (!el) return { ok: false, error: `Element "${elRef}" not found. Call read_page first.` };
+            el.scrollIntoView({ behavior: "instant", block: "center" });
+            el.focus();
+
+            if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+              const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+              const nextVal = clear ? value : `${el.value}${value}`;
+              if (setter) {
+                setter.call(el, nextVal);
+              } else {
+                el.value = nextVal;
+              }
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            } else if (el.isContentEditable) {
+              el.textContent = clear ? value : `${el.textContent ?? ""}${value}`;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            } else {
+              return { ok: false, error: `Element "${elRef}" is not editable.` };
+            }
+
+            if (shouldSubmit) {
+              el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
+              const form = el.closest("form");
+              if (form) form.requestSubmit();
+            }
+
+            return { ok: true, ref: elRef };
+          },
+        });
+        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: Boolean(res?.ok),
+          data: res,
+          error: res?.error,
+        });
+        return;
+      }
+      case "press_key": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const key = String(msg.args.key ?? "Enter");
+        await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          args: [key],
+          func: (k: string) => {
+            const target = document.activeElement || document.body;
+            target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+            target.dispatchEvent(new KeyboardEvent("keyup", { key: k, bubbles: true }));
+          },
+        });
+        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { key } });
+        return;
+      }
+      case "select_option": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const ref = String(msg.args.ref ?? "");
+        const value = String(msg.args.value ?? "");
+        const [execRes] = await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          args: [ref, value],
+          func: (elRef: string, val: string) => {
+            const el = document.querySelector<HTMLSelectElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+            if (!el || el.tagName.toLowerCase() !== "select") {
+              return { ok: false, error: `Select element "${elRef}" not found.` };
+            }
+            const opt = Array.from(el.options).find((o) => o.value === val || o.text.trim() === val);
+            if (!opt) return { ok: false, error: `Option "${val}" not found.` };
+            el.value = opt.value;
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return { ok: true, value: opt.value };
+          },
+        });
+        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: Boolean(res?.ok),
+          data: res,
+          error: res?.error,
+        });
+        return;
+      }
+      case "scroll": {
+        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const direction = String(msg.args.direction ?? "down");
+        const amount = Number(msg.args.amount ?? 500);
+        await browser.scripting.executeScript({
+          target: { tabId: targetTabId },
+          args: [direction, amount],
+          func: (dir: string, px: number) => {
+            const dx = dir === "left" ? -px : dir === "right" ? px : 0;
+            const dy = dir === "up" ? -px : dir === "down" ? px : 0;
+            window.scrollBy({ left: dx, top: dy, behavior: "smooth" });
+          },
+        });
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: true,
+          data: { direction, amount },
+        });
+        return;
+      }
+      case "wait_for": {
+        const ms = Math.min(Math.max(Number(msg.args.ms ?? 1500), 100), 10_000);
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { waitedMs: ms } });
+        return;
+      }
       default: {
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
           ok: false,
-          error: `Tool "${msg.tool}" is not implemented yet in this extension build.`,
+          error: `Unsupported tool "${msg.tool}".`,
         });
       }
     }
