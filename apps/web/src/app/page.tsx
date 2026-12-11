@@ -4,52 +4,41 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowUp,
-  Brain,
-  CalendarClock,
   Check,
   ChevronDown,
-  Copy,
   Download,
   FileText,
   Globe,
   HelpCircle,
   History,
   ImagePlus,
-  KeyRound,
   Layers,
   Loader2,
-  LogOut,
-  Mail,
   MessageSquarePlus,
   MonitorSmartphone,
-  Pencil,
-  RefreshCw,
+  Plus,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
   Upload,
-  Wifi,
-  WifiOff,
   X,
 } from "lucide-react";
 import type {
   BrowserDto,
   ChatDto,
-  CreatePairingCodeResponse,
   EmailDto,
   MdFileDto,
   MemoryDto,
   ScheduledTaskDto,
   ServerToWebMessage,
 } from "@agent/shared";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/markdown";
-import { ReferencesModal } from "@/components/references-modal";
+import { SettingsModal, type SettingsTab } from "@/components/settings-modal";
 import { ToolCallGroup, type ToolStepItem } from "@/components/tool-call-group";
-import { EmailsModal, MemoriesModal, SchedulesModal } from "@/components/workspace-modals";
 import { apiFetch } from "@/lib/api";
 import { getWsUrl } from "@/lib/ws";
 
@@ -112,32 +101,20 @@ function fileToBase64(file: File): Promise<{ dataBase64: string; previewUrl: str
 const ALL_BROWSERS_VALUE = "__all__";
 const NO_BROWSER_VALUE = "__none__";
 
-function formatRelativeTime(iso: string | null): string {
-  if (!iso) return "Never";
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 10) return "Just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return new Date(iso).toLocaleDateString();
-}
-
 export default function HomePage() {
   const router = useRouter();
   const [status, setStatus] = useState<"loading" | "authenticated">("loading");
   const [wsConnected, setWsConnected] = useState(false);
 
-  // Drawers / modals (keeps main page completely plain)
+  // Minimal drawers / unified settings modal
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [browsersOpen, setBrowsersOpen] = useState(false);
-  const [refsOpen, setRefsOpen] = useState(false);
-  const [emailsOpen, setEmailsOpen] = useState(false);
-  const [memoriesOpen, setMemoriesOpen] = useState(false);
-  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("browsers");
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
 
-  // Reference .md, emails, memories, schedules state
+  // Data state
+  const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
+  const [loadingBrowsers, setLoadingBrowsers] = useState(false);
   const [refFiles, setRefFiles] = useState<MdFileDto[]>([]);
   const [emails, setEmails] = useState<EmailDto[]>([]);
   const [postalConfigured, setPostalConfigured] = useState(false);
@@ -147,21 +124,11 @@ export default function HomePage() {
   const [memories, setMemories] = useState<MemoryDto[]>([]);
   const [schedules, setSchedules] = useState<ScheduledTaskDto[]>([]);
 
-  // Browsers state
-  const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
-  const [loadingBrowsers, setLoadingBrowsers] = useState(false);
-  const [pairCode, setPairCode] = useState<CreatePairingCodeResponse | null>(null);
-  const [generatingCode, setGeneratingCode] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState("");
-
-  // Chats state
+  // Chat state
   const [chats, setChats] = useState<ChatDto[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageDto[]>([]);
   const [steps, setSteps] = useState<ToolStepItem[]>([]);
-  // Target can be a browser UUID, "__all__" (multi-browser mode), or "__none__"
   const [browserTarget, setBrowserTarget] = useState<string>(ALL_BROWSERS_VALUE);
   const [approvalMode, setApprovalMode] = useState<"auto" | "ask_first">("auto");
   const [draft, setDraft] = useState("");
@@ -234,16 +201,12 @@ export default function HomePage() {
 
   const loadChats = useCallback(async () => {
     const res = await apiFetch<{ chats: ChatDto[] }>("/api/chats");
-    if (res.ok && res.data) {
-      setChats(res.data.chats);
-    }
+    if (res.ok && res.data) setChats(res.data.chats);
   }, []);
 
   const loadRefFiles = useCallback(async () => {
     const res = await apiFetch<{ files: MdFileDto[] }>("/api/files");
-    if (res.ok && res.data) {
-      setRefFiles(res.data.files);
-    }
+    if (res.ok && res.data) setRefFiles(res.data.files);
   }, []);
 
   const loadEmails = useCallback(async () => {
@@ -264,16 +227,12 @@ export default function HomePage() {
 
   const loadMemories = useCallback(async () => {
     const res = await apiFetch<{ memories: MemoryDto[] }>("/api/memories");
-    if (res.ok && res.data) {
-      setMemories(res.data.memories);
-    }
+    if (res.ok && res.data) setMemories(res.data.memories);
   }, []);
 
   const loadSchedules = useCallback(async () => {
     const res = await apiFetch<{ schedules: ScheduledTaskDto[] }>("/api/schedules");
-    if (res.ok && res.data) {
-      setSchedules(res.data.schedules);
-    }
+    if (res.ok && res.data) setSchedules(res.data.schedules);
   }, []);
 
   useEffect(() => {
@@ -409,9 +368,7 @@ export default function HomePage() {
         }
       };
 
-      ws.onerror = () => {
-        ws.close();
-      };
+      ws.onerror = () => ws.close();
     };
 
     connect();
@@ -424,6 +381,12 @@ export default function HomePage() {
     };
   }, [status, loadBrowsers, loadMemories, loadEmails]);
 
+  function openSettings(tab: SettingsTab) {
+    setSettingsTab(tab);
+    if (tab === "email") setHasNewEmail(false);
+    setSettingsOpen(true);
+  }
+
   async function handleLogout() {
     await apiFetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
@@ -434,6 +397,7 @@ export default function HomePage() {
     setMessages([]);
     setSteps([]);
     setActiveRunSteps([]);
+    setStreamingText("");
     setError(null);
     setHistoryOpen(false);
     textareaRef.current?.focus();
@@ -447,16 +411,13 @@ export default function HomePage() {
   }
 
   async function handleDeleteChat(chatId: string) {
-    setError(null);
     const res = await apiFetch(`/api/chats/${chatId}`, { method: "DELETE" });
     if (!res.ok) {
       setError(res.error ?? "Failed to delete chat");
       return;
     }
     setChats((prev) => prev.filter((c) => c.id !== chatId));
-    if (activeChatId === chatId) {
-      handleNewChat();
-    }
+    if (activeChatId === chatId) handleNewChat();
   }
 
   async function handleSendMessage(e?: React.FormEvent) {
@@ -467,11 +428,13 @@ export default function HomePage() {
     setError(null);
     setSending(true);
     setDraft("");
+    setAttachMenuOpen(false);
     setStreamingText("");
     setActiveRunSteps([]);
     setPendingImageReq(null);
     setPendingQuestion(null);
     setPendingApproval(null);
+
     const imagesToSend = attachedImages.map(({ fileName, mimeType, dataBase64 }) => ({
       fileName,
       mimeType,
@@ -581,6 +544,65 @@ export default function HomePage() {
     }
   }
 
+  async function handleAttachPromptImages(e: React.ChangeEvent<HTMLInputElement>) {
+    const selected = e.target.files;
+    if (!selected || selected.length === 0) return;
+    try {
+      const added: AttachedImage[] = [];
+      for (const file of Array.from(selected).slice(0, 5)) {
+        const { dataBase64, previewUrl } = await fileToBase64(file);
+        added.push({
+          fileName: file.name,
+          mimeType: file.type || "image/png",
+          dataBase64,
+          previewUrl,
+        });
+      }
+      setAttachedImages((prev) => [...prev, ...added].slice(0, 5));
+      setAttachMenuOpen(false);
+    } finally {
+      if (attachImgInputRef.current) attachImgInputRef.current.value = "";
+    }
+  }
+
+  async function handleMidRunImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !pendingImageReq) return;
+    setSubmittingImageResp(true);
+    try {
+      const { dataBase64 } = await fileToBase64(file);
+      const res = await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingImageReq.requestId,
+          skipped: false,
+          fileName: file.name,
+          mimeType: file.type || "image/png",
+          dataBase64,
+        }),
+      });
+      if (!res.ok) setError(res.error ?? "Failed to send image");
+      else setPendingImageReq(null);
+    } finally {
+      setSubmittingImageResp(false);
+      if (midRunImgInputRef.current) midRunImgInputRef.current.value = "";
+    }
+  }
+
+  async function handleSkipMidRunImage() {
+    if (!pendingImageReq) return;
+    setSubmittingImageResp(true);
+    try {
+      await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
+        method: "POST",
+        body: JSON.stringify({ requestId: pendingImageReq.requestId, skipped: true }),
+      });
+      setPendingImageReq(null);
+    } finally {
+      setSubmittingImageResp(false);
+    }
+  }
+
   async function handleSendUserReply(skipped: boolean) {
     if (!pendingQuestion) return;
     setSubmittingQuestionResp(true);
@@ -606,10 +628,7 @@ export default function HomePage() {
     try {
       await apiFetch(`/api/chats/${pendingApproval.chatId}/approval`, {
         method: "POST",
-        body: JSON.stringify({
-          requestId: pendingApproval.requestId,
-          approved,
-        }),
+        body: JSON.stringify({ requestId: pendingApproval.requestId, approved }),
       });
       setPendingApproval(null);
     } finally {
@@ -622,10 +641,7 @@ export default function HomePage() {
     const title = chats.find((c) => c.id === activeChatId)?.title || "chat-export";
     const lines: string[] = [`# ${title}`, ""];
     for (const m of messages) {
-      lines.push(`## ${m.role === "user" ? "User" : "Assistant"}`);
-      lines.push("");
-      lines.push(m.content);
-      lines.push("");
+      lines.push(`## ${m.role === "user" ? "User" : "Assistant"}`, "", m.content, "");
     }
     const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -634,124 +650,6 @@ export default function HomePage() {
     a.download = `${title.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase()}.md`;
     a.click();
     URL.revokeObjectURL(url);
-  }
-
-  async function handleAttachPromptImages(e: React.ChangeEvent<HTMLInputElement>) {
-    const selected = e.target.files;
-    if (!selected || selected.length === 0) return;
-    try {
-      const added: AttachedImage[] = [];
-      for (const file of Array.from(selected).slice(0, 5)) {
-        const { dataBase64, previewUrl } = await fileToBase64(file);
-        added.push({
-          fileName: file.name,
-          mimeType: file.type || "image/png",
-          dataBase64,
-          previewUrl,
-        });
-      }
-      setAttachedImages((prev) => [...prev, ...added].slice(0, 5));
-    } finally {
-      if (attachImgInputRef.current) attachImgInputRef.current.value = "";
-    }
-  }
-
-  async function handleMidRunImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file || !pendingImageReq) return;
-    setSubmittingImageResp(true);
-    try {
-      const { dataBase64 } = await fileToBase64(file);
-      const res = await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
-        method: "POST",
-        body: JSON.stringify({
-          requestId: pendingImageReq.requestId,
-          skipped: false,
-          fileName: file.name,
-          mimeType: file.type || "image/png",
-          dataBase64,
-        }),
-      });
-      if (!res.ok) {
-        setError(res.error ?? "Failed to send image");
-      } else {
-        setPendingImageReq(null);
-      }
-    } finally {
-      setSubmittingImageResp(false);
-      if (midRunImgInputRef.current) midRunImgInputRef.current.value = "";
-    }
-  }
-
-  async function handleSkipMidRunImage() {
-    if (!pendingImageReq) return;
-    setSubmittingImageResp(true);
-    try {
-      await apiFetch(`/api/chats/${pendingImageReq.chatId}/image-response`, {
-        method: "POST",
-        body: JSON.stringify({
-          requestId: pendingImageReq.requestId,
-          skipped: true,
-        }),
-      });
-      setPendingImageReq(null);
-    } finally {
-      setSubmittingImageResp(false);
-    }
-  }
-
-  async function handleGeneratePairCode() {
-    setError(null);
-    setGeneratingCode(true);
-    try {
-      const res = await apiFetch<CreatePairingCodeResponse>("/api/browsers/pair-code", {
-        method: "POST",
-      });
-      if (!res.ok || !res.data) {
-        setError(res.error ?? "Failed to generate pairing code");
-        return;
-      }
-      setPairCode(res.data);
-      setCopiedCode(false);
-    } finally {
-      setGeneratingCode(false);
-    }
-  }
-
-  async function handleCopyCode() {
-    if (!pairCode) return;
-    await navigator.clipboard.writeText(pairCode.code);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
-  }
-
-  async function handleRename(id: string) {
-    const trimmed = editingName.trim();
-    if (!trimmed) return;
-    setError(null);
-    const res = await apiFetch<{ browser: BrowserDto }>(`/api/browsers/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name: trimmed }),
-    });
-    if (!res.ok || !res.data) {
-      setError(res.error ?? "Failed to rename browser");
-      return;
-    }
-    setBrowsers((prev) => prev.map((b) => (b.id === id ? res.data!.browser : b)));
-    setEditingId(null);
-    setEditingName("");
-  }
-
-  async function handleRevoke(id: string) {
-    setError(null);
-    const res = await apiFetch<{ browser: BrowserDto }>(`/api/browsers/${id}/revoke`, {
-      method: "POST",
-    });
-    if (!res.ok || !res.data) {
-      setError(res.error ?? "Failed to revoke browser");
-      return;
-    }
-    setBrowsers((prev) => prev.map((b) => (b.id === id ? res.data!.browser : b)));
   }
 
   if (status === "loading") {
@@ -764,11 +662,10 @@ export default function HomePage() {
 
   const activeBrowsers = browsers.filter((b) => !b.revokedAt);
   const onlineBrowsers = activeBrowsers.filter((b) => b.online);
-  const revokedBrowsers = browsers.filter((b) => Boolean(b.revokedAt));
   const activeRefCount = refFiles.filter((f) => f.inLibrary).length;
+  const attachBadgeCount = activeRefCount + attachedImages.length;
   const isLanding = messages.length === 0 && activeRunSteps.length === 0 && !sending;
 
-  // Map persisted steps to the assistant message immediately following them by timestamp
   const stepsByAssistantMsg = new Map<string, ToolStepItem[]>();
   const orphanSteps: ToolStepItem[] = [];
   const assistantMessages = messages.filter((m) => m.role === "assistant");
@@ -787,7 +684,7 @@ export default function HomePage() {
   const renderPromptBox = (centered: boolean) => (
     <form
       onSubmit={handleSendMessage}
-      className={`w-full rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-primary/40 focus-within:shadow-md ${
+      className={`relative w-full rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-primary/40 focus-within:shadow-md ${
         centered ? "max-w-2xl" : "max-w-3xl"
       }`}
     >
@@ -796,7 +693,7 @@ export default function HomePage() {
           {attachedImages.map((img, i) => (
             <div
               key={`${img.fileName}-${i}`}
-              className="relative flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 py-1 pr-2 pl-1.5 text-xs"
+              className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 py-1 pr-2 pl-1.5 text-xs"
             >
               <img src={img.previewUrl} alt={img.fileName} className="h-6 w-6 rounded object-cover" />
               <span className="max-w-32 truncate">{img.fileName}</span>
@@ -837,7 +734,66 @@ export default function HomePage() {
       />
 
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {/* Unified Attach (+): Image upload + .md reference docs */}
+          <div className="relative">
+            <input
+              ref={attachImgInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={handleAttachPromptImages}
+            />
+            <button
+              type="button"
+              onClick={() => setAttachMenuOpen((v) => !v)}
+              disabled={sending}
+              title="Attach image or .md reference docs"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                attachBadgeCount > 0
+                  ? "border-primary/35 bg-primary/10 text-primary hover:bg-primary/15"
+                  : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {attachBadgeCount > 0 && (
+                <span className="text-[11px] font-semibold">{attachBadgeCount}</span>
+              )}
+            </button>
+
+            {attachMenuOpen && (
+              <div className="absolute bottom-10 left-0 z-30 w-52 rounded-xl border border-border bg-card p-1.5 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => attachImgInputRef.current?.click()}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-muted cursor-pointer"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 text-primary" />
+                  <span>Attach image</span>
+                  {attachedImages.length > 0 && (
+                    <span className="ml-auto text-[10px] text-muted-foreground">{attachedImages.length}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    openSettings("refs");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-muted cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5 text-primary" />
+                  <span>Reference .md docs</span>
+                  {activeRefCount > 0 && (
+                    <span className="ml-auto text-[10px] text-emerald-600">{activeRefCount} active</span>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Target Browser Selector */}
           <div className="relative inline-flex items-center">
             <span className="pointer-events-none absolute left-2.5 text-muted-foreground">
               {browserTarget === ALL_BROWSERS_VALUE ? (
@@ -853,65 +809,34 @@ export default function HomePage() {
               value={browserTarget}
               onChange={(e) => setBrowserTarget(e.target.value)}
               disabled={sending}
-              className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none"
+              className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none cursor-pointer"
             >
               <option value={ALL_BROWSERS_VALUE}>
-                All online browsers ({onlineBrowsers.length})
+                All browsers ({onlineBrowsers.length})
               </option>
               {activeBrowsers.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name} {b.online ? "● Online" : "○ Offline"}
+                  {b.name} {b.online ? "●" : "○"}
                 </option>
               ))}
-              <option value={NO_BROWSER_VALUE}>Chat only (no browser)</option>
+              <option value={NO_BROWSER_VALUE}>Chat only</option>
             </select>
             <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />
           </div>
 
-          <button
-            type="button"
-            onClick={() => setRefsOpen(true)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-              activeRefCount > 0
-                ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
-                : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            <span>{activeRefCount > 0 ? `${activeRefCount} .md ${activeRefCount === 1 ? "ref" : "refs"}` : "Add .md"}</span>
-          </button>
-
-          <input
-            ref={attachImgInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            className="hidden"
-            onChange={handleAttachPromptImages}
-          />
-          <button
-            type="button"
-            onClick={() => attachImgInputRef.current?.click()}
-            disabled={sending}
-            title="Attach image for upload"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-          >
-            <ImagePlus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Image</span>
-          </button>
-
+          {/* Approval Mode Toggle */}
           <button
             type="button"
             onClick={() => setApprovalMode((m) => (m === "auto" ? "ask_first" : "auto"))}
             disabled={sending}
             title={
               approvalMode === "ask_first"
-                ? "Ask First: asks your approval before clicking, typing, uploading, or emailing"
-                : "Auto: runs actions without pausing for approval"
+                ? "Ask First: asks approval before actions"
+                : "Auto: runs without pausing"
             }
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
               approvalMode === "ask_first"
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-600 hover:bg-amber-500/15"
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-600"
                 : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
             }`}
           >
@@ -926,6 +851,7 @@ export default function HomePage() {
           </button>
         </div>
 
+        {/* Send / Stop dual button */}
         {sending ? (
           <button
             type="button"
@@ -933,16 +859,20 @@ export default function HomePage() {
             disabled={stopping}
             title="Stop agent"
             aria-label="Stop agent"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-destructive text-destructive-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-destructive text-destructive-foreground transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
           >
-            {stopping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+            {stopping ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Square className="h-3.5 w-3.5 fill-current" />
+            )}
           </button>
         ) : (
           <button
             type="submit"
             disabled={!draft.trim()}
             aria-label="Send prompt"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-35"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-35"
           >
             <ArrowUp className="h-4 w-4" />
           </button>
@@ -953,9 +883,9 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
-      {/* Minimal top bar */}
-      <header className="sticky top-0 z-20 flex items-center justify-between px-4 py-3 backdrop-blur-sm bg-background/80">
-        <div className="flex items-center gap-1.5">
+      {/* Ultra-clean 3-item top bar */}
+      <header className="sticky top-0 z-20 flex items-center justify-between px-4 py-3 backdrop-blur-sm bg-background/85">
+        <div className="flex items-center gap-1">
           <Button
             variant="ghost"
             size="sm"
@@ -966,72 +896,23 @@ export default function HomePage() {
             <span className="hidden sm:inline">History</span>
           </Button>
           {!isLanding && (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleNewChat}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <MessageSquarePlus className="h-4 w-4" />
-                <span className="hidden sm:inline">New</span>
-              </Button>
-              {messages.length > 0 && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleExportChat}
-                  title="Export chat as Markdown"
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  <Download className="h-4 w-4" />
-                </Button>
-              )}
-            </>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleNewChat}
+              title="New chat"
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+            </Button>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setHasNewEmail(false);
-              setEmailsOpen(true);
-            }}
-            title="Postal Email Inbox"
-            className="relative text-muted-foreground hover:text-foreground"
-          >
-            <Mail className="h-4 w-4" />
-            {hasNewEmail && (
-              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-emerald-500" />
-            )}
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setMemoriesOpen(true)}
-            title="Long-term Memories"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Brain className="h-4 w-4" />
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSchedulesOpen(true)}
-            title="Scheduled Automations"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <CalendarClock className="h-4 w-4" />
-          </Button>
-
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setBrowsersOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted/60"
+            onClick={() => openSettings("browsers")}
+            className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card px-3 text-xs font-medium transition-colors hover:bg-muted/60 cursor-pointer"
           >
             <span
               className={`h-2 w-2 rounded-full ${
@@ -1040,20 +921,23 @@ export default function HomePage() {
             />
             <span>
               {onlineBrowsers.length > 0
-                ? `${onlineBrowsers.length} ${onlineBrowsers.length === 1 ? "browser" : "browsers"} online`
+                ? `${onlineBrowsers.length} online`
                 : "Pair browser"}
             </span>
           </button>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleLogout}
-            title="Sign out"
-            className="text-muted-foreground hover:text-foreground"
+          <button
+            type="button"
+            onClick={() => openSettings(hasNewEmail ? "email" : "browsers")}
+            title="Settings (Browsers, Email, .md Docs, Memory, Schedules)"
+            className="relative inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 cursor-pointer"
           >
-            <LogOut className="h-4 w-4" />
-          </Button>
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Settings</span>
+            {hasNewEmail && (
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            )}
+          </button>
         </div>
       </header>
 
@@ -1071,22 +955,32 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Plain centered landing OR clean conversation */}
       {isLanding ? (
         <main className="flex flex-1 flex-col items-center justify-center px-4 pb-20">
           <h1 className="mb-6 text-center text-2xl font-semibold tracking-tight text-foreground">
             What would you like to do?
           </h1>
           {renderPromptBox(true)}
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
-            <span>{wsConnected ? "Connected" : "Reconnecting…"}</span>
+          <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-amber-500"}`}
+            />
+            <span>{wsConnected ? "Live" : "Reconnecting…"}</span>
             <span>·</span>
             <button
               type="button"
-              onClick={() => setBrowsersOpen(true)}
-              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => openSettings("email")}
+              className="hover:text-foreground cursor-pointer"
             >
-              Manage paired browsers
+              Inbox ({emails.length})
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => openSettings("schedules")}
+              className="hover:text-foreground cursor-pointer"
+            >
+              Schedules ({schedules.filter((s) => s.enabled).length})
             </button>
           </div>
         </main>
@@ -1118,7 +1012,7 @@ export default function HomePage() {
             {orphanSteps.length > 0 && <ToolCallGroup steps={orphanSteps} />}
 
             {activeRunSteps.length > 0 && (
-              <ToolCallGroup steps={activeRunSteps} isRunning={sending} defaultExpanded />
+              <ToolCallGroup steps={activeRunSteps} isRunning={sending} />
             )}
 
             {streamingText && (
@@ -1128,17 +1022,15 @@ export default function HomePage() {
             )}
 
             {pendingApproval && (
-              <div className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 shadow-xs">
+              <div className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600">
-                    <ShieldAlert className="h-4 w-4" />
-                  </div>
+                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                   <div className="min-w-0 flex-1 space-y-2.5">
                     <div>
                       <p className="text-xs font-semibold uppercase tracking-wider text-amber-600">
                         Approval Required
                       </p>
-                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                      <p className="mt-0.5 text-sm font-medium">
                         Run <span className="font-mono">{pendingApproval.toolName}</span>
                       </p>
                       {pendingApproval.reason && (
@@ -1150,21 +1042,12 @@ export default function HomePage() {
                         </pre>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => void handleApprovalDecision(true)}
-                        disabled={submittingApproval}
-                      >
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={() => void handleApprovalDecision(true)} disabled={submittingApproval}>
                         <Check className="h-3.5 w-3.5" />
                         Approve
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleApprovalDecision(false)}
-                        disabled={submittingApproval}
-                      >
+                      <Button variant="outline" size="sm" onClick={() => void handleApprovalDecision(false)} disabled={submittingApproval}>
                         <X className="h-3.5 w-3.5" />
                         Reject
                       </Button>
@@ -1175,17 +1058,15 @@ export default function HomePage() {
             )}
 
             {pendingQuestion && (
-              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
-                    <HelpCircle className="h-4 w-4" />
-                  </div>
+                  <HelpCircle className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
                   <div className="min-w-0 flex-1 space-y-2.5">
                     <div>
                       <p className="text-xs font-semibold uppercase tracking-wider text-primary">
                         Agent Question
                       </p>
-                      <p className="mt-0.5 text-sm text-foreground">{pendingQuestion.question}</p>
+                      <p className="mt-0.5 text-sm">{pendingQuestion.question}</p>
                     </div>
                     <form
                       className="flex flex-wrap gap-2"
@@ -1201,20 +1082,10 @@ export default function HomePage() {
                         className="flex-1"
                         autoFocus
                       />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={submittingQuestionResp || !questionReply.trim()}
-                      >
+                      <Button type="submit" size="sm" disabled={submittingQuestionResp || !questionReply.trim()}>
                         Reply
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleSendUserReply(true)}
-                        disabled={submittingQuestionResp}
-                      >
+                      <Button type="button" variant="outline" size="sm" onClick={() => void handleSendUserReply(true)} disabled={submittingQuestionResp}>
                         Skip
                       </Button>
                     </form>
@@ -1224,19 +1095,17 @@ export default function HomePage() {
             )}
 
             {pendingImageReq && (
-              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
-                    <ImagePlus className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-3">
+                  <ImagePlus className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+                  <div className="min-w-0 flex-1 space-y-2.5">
                     <div>
                       <p className="text-xs font-semibold uppercase tracking-wider text-primary">
                         Image requested (optional)
                       </p>
-                      <p className="mt-0.5 text-sm text-foreground">{pendingImageReq.prompt}</p>
+                      <p className="mt-0.5 text-sm">{pendingImageReq.prompt}</p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <input
                         ref={midRunImgInputRef}
                         type="file"
@@ -1244,20 +1113,11 @@ export default function HomePage() {
                         className="hidden"
                         onChange={handleMidRunImageUpload}
                       />
-                      <Button
-                        size="sm"
-                        onClick={() => midRunImgInputRef.current?.click()}
-                        disabled={submittingImageResp}
-                      >
+                      <Button size="sm" onClick={() => midRunImgInputRef.current?.click()} disabled={submittingImageResp}>
                         <Upload className="h-3.5 w-3.5" />
                         {submittingImageResp ? "Uploading..." : "Upload Image"}
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleSkipMidRunImage()}
-                        disabled={submittingImageResp}
-                      >
+                      <Button variant="outline" size="sm" onClick={() => void handleSkipMidRunImage()} disabled={submittingImageResp}>
                         Skip (not required)
                       </Button>
                     </div>
@@ -1272,11 +1132,11 @@ export default function HomePage() {
               !pendingImageReq &&
               !pendingQuestion &&
               !pendingApproval && (
-              <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                <span>Thinking…</span>
-              </div>
-            )}
+                <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                  <span>Thinking…</span>
+                </div>
+              )}
             <div ref={messagesEndRef} />
           </div>
 
@@ -1306,10 +1166,17 @@ export default function HomePage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <Button size="sm" className="mb-3 w-full" onClick={handleNewChat}>
-              <MessageSquarePlus className="h-4 w-4" />
-              New Chat
-            </Button>
+            <div className="mb-3 flex gap-2">
+              <Button size="sm" className="flex-1" onClick={handleNewChat}>
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                New Chat
+              </Button>
+              {messages.length > 0 && (
+                <Button variant="outline" size="sm" onClick={handleExportChat} title="Export current chat as .md">
+                  <Download className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
             <div className="flex-1 space-y-1 overflow-y-auto">
               {chats.length === 0 ? (
                 <p className="py-8 text-center text-xs text-muted-foreground">No saved chats yet.</p>
@@ -1325,7 +1192,7 @@ export default function HomePage() {
                   >
                     <button
                       type="button"
-                      className="flex-1 truncate text-left"
+                      className="flex-1 truncate text-left cursor-pointer"
                       onClick={() => void handleSelectChat(chat.id)}
                     >
                       {chat.title}
@@ -1333,7 +1200,7 @@ export default function HomePage() {
                     <button
                       type="button"
                       title="Delete chat"
-                      className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                      className="opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 cursor-pointer"
                       onClick={() => void handleDeleteChat(chat.id)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1346,198 +1213,30 @@ export default function HomePage() {
         </div>
       )}
 
-      <ReferencesModal
-        open={refsOpen}
-        files={refFiles}
-        onClose={() => setRefsOpen(false)}
-        onChange={setRefFiles}
-      />
-
-      <EmailsModal
-        open={emailsOpen}
+      <SettingsModal
+        open={settingsOpen}
+        tab={settingsTab}
+        onTabChange={setSettingsTab}
+        onClose={() => setSettingsOpen(false)}
+        browsers={browsers}
+        loadingBrowsers={loadingBrowsers}
+        onRefreshBrowsers={loadBrowsers}
+        onBrowsersChange={setBrowsers}
         emails={emails}
         postalConfigured={postalConfigured}
         fromEmail={postalFromEmail}
-        loading={loadingEmails}
-        onClose={() => setEmailsOpen(false)}
-        onRefresh={loadEmails}
-        onChange={setEmails}
-      />
-
-      <MemoriesModal
-        open={memoriesOpen}
+        loadingEmails={loadingEmails}
+        onRefreshEmails={loadEmails}
+        onEmailsChange={setEmails}
+        refFiles={refFiles}
+        onRefFilesChange={setRefFiles}
         memories={memories}
-        onClose={() => setMemoriesOpen(false)}
-        onChange={setMemories}
-      />
-
-      <SchedulesModal
-        open={schedulesOpen}
+        onMemoriesChange={setMemories}
         schedules={schedules}
-        browsers={browsers}
-        onClose={() => setSchedulesOpen(false)}
-        onChange={setSchedules}
+        onSchedulesChange={setSchedules}
         onOpenChat={(chatId) => void handleSelectChat(chatId)}
+        onLogout={handleLogout}
       />
-
-      {/* Browsers & Pairing Modal */}
-      {browsersOpen && (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
-          onClick={() => setBrowsersOpen(false)}
-        >
-          <div
-            className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-border px-5 py-4">
-              <div className="flex items-center gap-2">
-                <MonitorSmartphone className="h-4 w-4 text-primary" />
-                <h2 className="text-sm font-semibold">Paired Chrome Browsers</h2>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={loadBrowsers} disabled={loadingBrowsers}>
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingBrowsers ? "animate-spin" : ""}`} />
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => setBrowsersOpen(false)}
-                  className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-4 overflow-y-auto p-5">
-              <div className="rounded-xl border border-border bg-muted/30 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-medium">
-                    <KeyRound className="h-4 w-4 text-primary" />
-                    <span>Add another Chrome browser</span>
-                  </div>
-                  <Button size="sm" onClick={handleGeneratePairCode} disabled={generatingCode}>
-                    {generatingCode ? "Generating..." : "Generate Code"}
-                  </Button>
-                </div>
-
-                {pairCode && (
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2.5">
-                    <div>
-                      <p className="font-mono text-lg font-bold tracking-widest">{pairCode.code}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        Expires at {new Date(pairCode.expiresAt).toLocaleTimeString()}
-                      </p>
-                    </div>
-                    <Button variant="outline" size="sm" onClick={handleCopyCode}>
-                      {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copiedCode ? "Copied" : "Copy"}
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                {activeBrowsers.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">
-                    No paired browsers yet. Generate a code above and paste it in the Chrome extension popup.
-                  </p>
-                ) : (
-                  activeBrowsers.map((browser) => (
-                    <div
-                      key={browser.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        {browser.online ? (
-                          <Wifi className="h-4 w-4 text-emerald-600" />
-                        ) : (
-                          <WifiOff className="h-4 w-4 text-muted-foreground" />
-                        )}
-                        <div>
-                          {editingId === browser.id ? (
-                            <form
-                              className="flex items-center gap-1.5"
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                void handleRename(browser.id);
-                              }}
-                            >
-                              <Input
-                                value={editingName}
-                                onChange={(e) => setEditingName(e.target.value)}
-                                className="h-7 w-40 text-xs"
-                                autoFocus
-                              />
-                              <Button type="submit" size="sm" className="h-7 px-2 text-xs">
-                                Save
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 px-2 text-xs"
-                                onClick={() => setEditingId(null)}
-                              >
-                                Cancel
-                              </Button>
-                            </form>
-                          ) : (
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium">{browser.name}</span>
-                              <Badge variant={browser.online ? "success" : "secondary"}>
-                                {browser.online ? "Online" : "Offline"}
-                              </Badge>
-                            </div>
-                          )}
-                          <p className="text-[11px] text-muted-foreground">
-                            {browser.online ? "Active now" : `Last seen ${formatRelativeTime(browser.lastSeenAt)}`}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setEditingId(browser.id);
-                            setEditingName(browser.name);
-                          }}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button variant="ghost" size="sm" onClick={() => handleRevoke(browser.id)}>
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {revokedBrowsers.length > 0 && (
-                <div className="border-t border-border pt-3">
-                  <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                    Revoked
-                  </p>
-                  <div className="space-y-1">
-                    {revokedBrowsers.map((b) => (
-                      <div
-                        key={b.id}
-                        className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
-                      >
-                        <span>{b.name}</span>
-                        <span>Revoked</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

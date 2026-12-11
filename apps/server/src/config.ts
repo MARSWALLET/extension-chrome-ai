@@ -26,6 +26,7 @@ const EnvSchema = z.object({
   POSTAL_API_KEY: z.string().optional(),
   POSTAL_FROM_EMAIL: z.string().optional(),
   POSTAL_WEBHOOK_SECRET: z.string().optional(),
+  POSTAL_WEBHOOK_PUBLIC_KEY: z.string().optional(),
 });
 
 export type ServerConfig = z.infer<typeof EnvSchema>;
@@ -40,5 +41,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     POSTAL_API_KEY: env.POSTAL_API_KEY?.trim() ? env.POSTAL_API_KEY.trim() : undefined,
     POSTAL_FROM_EMAIL: env.POSTAL_FROM_EMAIL?.trim() ? env.POSTAL_FROM_EMAIL.trim() : undefined,
     POSTAL_WEBHOOK_SECRET: env.POSTAL_WEBHOOK_SECRET?.trim() ? env.POSTAL_WEBHOOK_SECRET.trim() : undefined,
+    POSTAL_WEBHOOK_PUBLIC_KEY: env.POSTAL_WEBHOOK_PUBLIC_KEY?.trim() ? env.POSTAL_WEBHOOK_PUBLIC_KEY.trim() : undefined,
   });
 }
