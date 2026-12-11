@@ -139,8 +139,19 @@ export const ServerToWebMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("ask_user_required"),
     chatId: z.uuid(),
-    runId: z.uuid(),
+    runId: z.string(),
+    requestId: z.uuid(),
     question: z.string(),
+  }),
+  z.object({
+    type: z.literal("approval_required"),
+    chatId: z.uuid(),
+    runId: z.string(),
+    requestId: z.uuid(),
+    stepId: z.uuid(),
+    toolName: z.string(),
+    args: z.record(z.string(), z.unknown()),
+    reason: z.string().optional(),
   }),
   z.object({
     type: z.literal("image_upload_required"),
@@ -155,6 +166,13 @@ export const ServerToWebMessageSchema = z.discriminatedUnion("type", [
     chatId: z.uuid(),
     memoryId: z.uuid(),
     content: z.string(),
+  }),
+  z.object({
+    type: z.literal("email_received"),
+    emailId: z.uuid(),
+    fromAddress: z.string(),
+    toAddress: z.string(),
+    subject: z.string(),
   }),
   z.object({
     type: z.literal("chat_usage"),
@@ -202,3 +220,34 @@ export const MdFileDtoSchema = z.object({
   updatedAt: z.string(),
 });
 export type MdFileDto = z.infer<typeof MdFileDtoSchema>;
+
+export const EmailDtoSchema = z.object({
+  id: z.uuid(),
+  direction: z.enum(["inbound", "outbound"]),
+  fromAddress: z.string(),
+  toAddress: z.string(),
+  subject: z.string(),
+  plainBody: z.string(),
+  htmlBody: z.string().nullable(),
+  messageId: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type EmailDto = z.infer<typeof EmailDtoSchema>;
+
+export const ScheduledTaskDtoSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  prompt: z.string(),
+  browserId: z.uuid().nullable(),
+  browserMode: z.enum(["single", "all"]),
+  intervalMinutes: z.number().int(),
+  enabled: z.boolean(),
+  lastRunAt: z.string().nullable(),
+  nextRunAt: z.string(),
+  lastChatId: z.uuid().nullable(),
+  lastStatus: z.string().nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ScheduledTaskDto = z.infer<typeof ScheduledTaskDtoSchema>;

@@ -22,6 +22,10 @@ const EnvSchema = z.object({
   DEEPSEEK_BASE_URL: z.string().min(1).default("https://api.deepseek.com"),
   ANTHROPIC_API_KEY: z.string().optional(),
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(100).default(25),
+  POSTAL_BASE_URL: z.string().optional(),
+  POSTAL_API_KEY: z.string().optional(),
+  POSTAL_FROM_EMAIL: z.string().optional(),
+  POSTAL_WEBHOOK_SECRET: z.string().optional(),
 });
 
 export type ServerConfig = z.infer<typeof EnvSchema>;
@@ -32,5 +36,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     COOKIE_DOMAIN: env.COOKIE_DOMAIN?.trim() ? env.COOKIE_DOMAIN.trim() : undefined,
     DEEPSEEK_API_KEY: env.DEEPSEEK_API_KEY?.trim() ? env.DEEPSEEK_API_KEY.trim() : undefined,
     ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY?.trim() ? env.ANTHROPIC_API_KEY.trim() : undefined,
+    POSTAL_BASE_URL: env.POSTAL_BASE_URL?.trim() ? env.POSTAL_BASE_URL.trim().replace(/\/$/, "") : undefined,
+    POSTAL_API_KEY: env.POSTAL_API_KEY?.trim() ? env.POSTAL_API_KEY.trim() : undefined,
+    POSTAL_FROM_EMAIL: env.POSTAL_FROM_EMAIL?.trim() ? env.POSTAL_FROM_EMAIL.trim() : undefined,
+    POSTAL_WEBHOOK_SECRET: env.POSTAL_WEBHOOK_SECRET?.trim() ? env.POSTAL_WEBHOOK_SECRET.trim() : undefined,
   });
 }

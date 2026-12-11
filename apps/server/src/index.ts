@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import dotenv from "dotenv";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { loadConfig } from "./config.js";
 import { createDb } from "./db/index.js";
 import { buildApp } from "./app.js";
@@ -16,6 +17,7 @@ for (const candidate of [resolve(process.cwd(), ".env"), resolve(process.cwd(), 
 async function main() {
   const config = loadConfig();
   const { db, client } = createDb(config.DATABASE_URL);
+  await migrate(db, { migrationsFolder: resolve(process.cwd(), "drizzle") });
   const app = await buildApp({ config, db });
 
   const shutdown = async () => {

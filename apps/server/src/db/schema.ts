@@ -28,6 +28,7 @@ export const approvalStatusEnum = pgEnum("approval_status", [
   "rejected",
 ]);
 export const memorySourceEnum = pgEnum("memory_source", ["user", "agent"]);
+export const emailDirectionEnum = pgEnum("email_direction", ["inbound", "outbound"]);
 
 export const browsers = pgTable("browsers", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -127,4 +128,33 @@ export const chatAttachments = pgTable("chat_attachments", {
     .notNull()
     .references(() => mdFiles.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const emails = pgTable("emails", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  direction: emailDirectionEnum("direction").notNull(),
+  fromAddress: text("from_address").notNull(),
+  toAddress: text("to_address").notNull(),
+  subject: text("subject").default("").notNull(),
+  plainBody: text("plain_body").default("").notNull(),
+  htmlBody: text("html_body"),
+  messageId: text("message_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const scheduledTasks = pgTable("scheduled_tasks", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: text("name").notNull(),
+  prompt: text("prompt").notNull(),
+  browserId: uuid("browser_id").references(() => browsers.id, { onDelete: "set null" }),
+  browserMode: text("browser_mode").default("all").notNull(),
+  intervalMinutes: integer("interval_minutes").default(60).notNull(),
+  enabled: boolean("enabled").default(true).notNull(),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }).defaultNow().notNull(),
+  lastChatId: uuid("last_chat_id").references(() => chats.id, { onDelete: "set null" }),
+  lastStatus: text("last_status"),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });

@@ -4,21 +4,28 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowUp,
+  Brain,
+  CalendarClock,
   Check,
   ChevronDown,
   Copy,
+  Download,
   FileText,
   Globe,
+  HelpCircle,
   History,
   ImagePlus,
   KeyRound,
   Layers,
   Loader2,
   LogOut,
+  Mail,
   MessageSquarePlus,
   MonitorSmartphone,
   Pencil,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Square,
   Trash2,
   Upload,
@@ -30,7 +37,10 @@ import type {
   BrowserDto,
   ChatDto,
   CreatePairingCodeResponse,
+  EmailDto,
   MdFileDto,
+  MemoryDto,
+  ScheduledTaskDto,
   ServerToWebMessage,
 } from "@agent/shared";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +49,7 @@ import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/markdown";
 import { ReferencesModal } from "@/components/references-modal";
 import { ToolCallGroup, type ToolStepItem } from "@/components/tool-call-group";
+import { EmailsModal, MemoriesModal, SchedulesModal } from "@/components/workspace-modals";
 import { apiFetch } from "@/lib/api";
 import { getWsUrl } from "@/lib/ws";
 
@@ -58,6 +69,21 @@ interface PendingImageUploadRequest {
   requestId: string;
   prompt: string;
   accept: string;
+}
+
+interface PendingUserQuestionRequest {
+  chatId: string;
+  requestId: string;
+  question: string;
+}
+
+interface PendingApprovalRequest {
+  chatId: string;
+  requestId: string;
+  stepId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  reason?: string;
 }
 
 interface AttachedImage {
@@ -107,9 +133,19 @@ export default function HomePage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [browsersOpen, setBrowsersOpen] = useState(false);
   const [refsOpen, setRefsOpen] = useState(false);
+  const [emailsOpen, setEmailsOpen] = useState(false);
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
 
-  // Reference .md files state
+  // Reference .md, emails, memories, schedules state
   const [refFiles, setRefFiles] = useState<MdFileDto[]>([]);
+  const [emails, setEmails] = useState<EmailDto[]>([]);
+  const [postalConfigured, setPostalConfigured] = useState(false);
+  const [postalFromEmail, setPostalFromEmail] = useState<string | null>(null);
+  const [loadingEmails, setLoadingEmails] = useState(false);
+  const [hasNewEmail, setHasNewEmail] = useState(false);
+  const [memories, setMemories] = useState<MemoryDto[]>([]);
+  const [schedules, setSchedules] = useState<ScheduledTaskDto[]>([]);
 
   // Browsers state
   const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
@@ -127,13 +163,20 @@ export default function HomePage() {
   const [steps, setSteps] = useState<ToolStepItem[]>([]);
   // Target can be a browser UUID, "__all__" (multi-browser mode), or "__none__"
   const [browserTarget, setBrowserTarget] = useState<string>(ALL_BROWSERS_VALUE);
+  const [approvalMode, setApprovalMode] = useState<"auto" | "ask_first">("auto");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
   const [activeRunSteps, setActiveRunSteps] = useState<ToolStepItem[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
   const [pendingImageReq, setPendingImageReq] = useState<PendingImageUploadRequest | null>(null);
   const [submittingImageResp, setSubmittingImageResp] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState<PendingUserQuestionRequest | null>(null);
+  const [questionReply, setQuestionReply] = useState("");
+  const [submittingQuestionResp, setSubmittingQuestionResp] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<PendingApprovalRequest | null>(null);
+  const [submittingApproval, setSubmittingApproval] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -149,7 +192,7 @@ export default function HomePage() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, activeRunSteps, sending]);
+  }, [messages, activeRunSteps, streamingText, pendingQuestion, pendingApproval, sending]);
 
   const loadBrowsers = useCallback(async () => {
     setLoadingBrowsers(true);
@@ -203,6 +246,36 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadEmails = useCallback(async () => {
+    setLoadingEmails(true);
+    try {
+      const res = await apiFetch<{ configured: boolean; fromEmail: string | null; emails: EmailDto[] }>(
+        "/api/emails",
+      );
+      if (res.ok && res.data) {
+        setEmails(res.data.emails);
+        setPostalConfigured(res.data.configured);
+        setPostalFromEmail(res.data.fromEmail);
+      }
+    } finally {
+      setLoadingEmails(false);
+    }
+  }, []);
+
+  const loadMemories = useCallback(async () => {
+    const res = await apiFetch<{ memories: MemoryDto[] }>("/api/memories");
+    if (res.ok && res.data) {
+      setMemories(res.data.memories);
+    }
+  }, []);
+
+  const loadSchedules = useCallback(async () => {
+    const res = await apiFetch<{ schedules: ScheduledTaskDto[] }>("/api/schedules");
+    if (res.ok && res.data) {
+      setSchedules(res.data.schedules);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -213,12 +286,19 @@ export default function HomePage() {
         return;
       }
       setStatus("authenticated");
-      await Promise.all([loadBrowsers(), loadChats(), loadRefFiles()]);
+      await Promise.all([
+        loadBrowsers(),
+        loadChats(),
+        loadRefFiles(),
+        loadEmails(),
+        loadMemories(),
+        loadSchedules(),
+      ]);
     })();
     return () => {
       active = false;
     };
-  }, [router, loadBrowsers, loadChats, loadRefFiles]);
+  }, [router, loadBrowsers, loadChats, loadRefFiles, loadEmails, loadMemories, loadSchedules]);
 
   useEffect(() => {
     if (status !== "authenticated") return;
@@ -278,6 +358,12 @@ export default function HomePage() {
               }
               return [...prev, nextItem];
             });
+          } else if (msg.type === "chat_stream_delta" && msg.chatId === activeChatIdRef.current) {
+            if (msg.done) {
+              setStreamingText("");
+            } else if (msg.delta) {
+              setStreamingText((prev) => prev + msg.delta);
+            }
           } else if (msg.type === "image_upload_required" && msg.chatId === activeChatIdRef.current) {
             setPendingImageReq({
               chatId: msg.chatId,
@@ -285,6 +371,27 @@ export default function HomePage() {
               prompt: msg.prompt,
               accept: msg.accept ?? "image/*",
             });
+          } else if (msg.type === "ask_user_required" && msg.chatId === activeChatIdRef.current) {
+            setQuestionReply("");
+            setPendingQuestion({
+              chatId: msg.chatId,
+              requestId: msg.requestId,
+              question: msg.question,
+            });
+          } else if (msg.type === "approval_required" && msg.chatId === activeChatIdRef.current) {
+            setPendingApproval({
+              chatId: msg.chatId,
+              requestId: msg.requestId,
+              stepId: msg.stepId,
+              toolName: msg.toolName,
+              args: msg.args,
+              reason: msg.reason,
+            });
+          } else if (msg.type === "memory_saved") {
+            void loadMemories();
+          } else if (msg.type === "email_received") {
+            setHasNewEmail(true);
+            void loadEmails();
           }
         } catch {
           // Ignore invalid payloads
@@ -315,7 +422,7 @@ export default function HomePage() {
       if (pingTimer) clearInterval(pingTimer);
       wsRef.current?.close();
     };
-  }, [status, loadBrowsers]);
+  }, [status, loadBrowsers, loadMemories, loadEmails]);
 
   async function handleLogout() {
     await apiFetch("/api/auth/logout", { method: "POST" });
@@ -360,8 +467,11 @@ export default function HomePage() {
     setError(null);
     setSending(true);
     setDraft("");
+    setStreamingText("");
     setActiveRunSteps([]);
     setPendingImageReq(null);
+    setPendingQuestion(null);
+    setPendingApproval(null);
     const imagesToSend = attachedImages.map(({ fileName, mimeType, dataBase64 }) => ({
       fileName,
       mimeType,
@@ -379,7 +489,7 @@ export default function HomePage() {
     if (!chatId) {
       const createdRes = await apiFetch<{ chat: ChatDto }>("/api/chats", {
         method: "POST",
-        body: JSON.stringify({ browserId }),
+        body: JSON.stringify({ browserId, approvalMode }),
       });
       if (!createdRes.ok || !createdRes.data) {
         setError(createdRes.error ?? "Failed to start chat");
@@ -417,6 +527,7 @@ export default function HomePage() {
           content,
           browserId,
           browserMode,
+          approvalMode,
           ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         }),
       });
@@ -436,6 +547,7 @@ export default function HomePage() {
         ...(res.data!.userMessage ? [res.data!.userMessage] : [optimisticUser]),
         res.data!.assistantMessage,
       ]);
+      setStreamingText("");
 
       if (returnedSteps.length > 0) {
         setSteps((prev) => [...prev, ...returnedSteps]);
@@ -448,7 +560,10 @@ export default function HomePage() {
     } finally {
       setSending(false);
       setStopping(false);
+      setStreamingText("");
       setPendingImageReq(null);
+      setPendingQuestion(null);
+      setPendingApproval(null);
     }
   }
 
@@ -459,9 +574,66 @@ export default function HomePage() {
     try {
       await apiFetch(`/api/chats/${chatId}/stop`, { method: "POST" });
       setPendingImageReq(null);
+      setPendingQuestion(null);
+      setPendingApproval(null);
     } catch {
       // ignore
     }
+  }
+
+  async function handleSendUserReply(skipped: boolean) {
+    if (!pendingQuestion) return;
+    setSubmittingQuestionResp(true);
+    try {
+      await apiFetch(`/api/chats/${pendingQuestion.chatId}/user-reply`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingQuestion.requestId,
+          skipped,
+          answer: skipped ? "" : questionReply.trim(),
+        }),
+      });
+      setPendingQuestion(null);
+      setQuestionReply("");
+    } finally {
+      setSubmittingQuestionResp(false);
+    }
+  }
+
+  async function handleApprovalDecision(approved: boolean) {
+    if (!pendingApproval) return;
+    setSubmittingApproval(true);
+    try {
+      await apiFetch(`/api/chats/${pendingApproval.chatId}/approval`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingApproval.requestId,
+          approved,
+        }),
+      });
+      setPendingApproval(null);
+    } finally {
+      setSubmittingApproval(false);
+    }
+  }
+
+  function handleExportChat() {
+    if (messages.length === 0) return;
+    const title = chats.find((c) => c.id === activeChatId)?.title || "chat-export";
+    const lines: string[] = [`# ${title}`, ""];
+    for (const m of messages) {
+      lines.push(`## ${m.role === "user" ? "User" : "Assistant"}`);
+      lines.push("");
+      lines.push(m.content);
+      lines.push("");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${title.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase()}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleAttachPromptImages(e: React.ChangeEvent<HTMLInputElement>) {
@@ -727,6 +899,31 @@ export default function HomePage() {
             <ImagePlus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Image</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setApprovalMode((m) => (m === "auto" ? "ask_first" : "auto"))}
+            disabled={sending}
+            title={
+              approvalMode === "ask_first"
+                ? "Ask First: asks your approval before clicking, typing, uploading, or emailing"
+                : "Auto: runs actions without pausing for approval"
+            }
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+              approvalMode === "ask_first"
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-600 hover:bg-amber-500/15"
+                : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            {approvalMode === "ask_first" ? (
+              <ShieldAlert className="h-3.5 w-3.5" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {approvalMode === "ask_first" ? "Ask First" : "Auto"}
+            </span>
+          </button>
         </div>
 
         {sending ? (
@@ -769,19 +966,68 @@ export default function HomePage() {
             <span className="hidden sm:inline">History</span>
           </Button>
           {!isLanding && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleNewChat}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <MessageSquarePlus className="h-4 w-4" />
-              <span className="hidden sm:inline">New</span>
-            </Button>
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleNewChat}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <MessageSquarePlus className="h-4 w-4" />
+                <span className="hidden sm:inline">New</span>
+              </Button>
+              {messages.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleExportChat}
+                  title="Export chat as Markdown"
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <Download className="h-4 w-4" />
+                </Button>
+              )}
+            </>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setHasNewEmail(false);
+              setEmailsOpen(true);
+            }}
+            title="Postal Email Inbox"
+            className="relative text-muted-foreground hover:text-foreground"
+          >
+            <Mail className="h-4 w-4" />
+            {hasNewEmail && (
+              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-emerald-500" />
+            )}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setMemoriesOpen(true)}
+            title="Long-term Memories"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <Brain className="h-4 w-4" />
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setSchedulesOpen(true)}
+            title="Scheduled Automations"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <CalendarClock className="h-4 w-4" />
+          </Button>
+
           <button
             type="button"
             onClick={() => setBrowsersOpen(true)}
@@ -875,6 +1121,108 @@ export default function HomePage() {
               <ToolCallGroup steps={activeRunSteps} isRunning={sending} defaultExpanded />
             )}
 
+            {streamingText && (
+              <div className="px-1">
+                <Markdown content={streamingText} />
+              </div>
+            )}
+
+            {pendingApproval && (
+              <div className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600">
+                    <ShieldAlert className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-amber-600">
+                        Approval Required
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium text-foreground">
+                        Run <span className="font-mono">{pendingApproval.toolName}</span>
+                      </p>
+                      {pendingApproval.reason && (
+                        <p className="mt-0.5 text-xs text-muted-foreground">{pendingApproval.reason}</p>
+                      )}
+                      {Object.keys(pendingApproval.args).length > 0 && (
+                        <pre className="mt-1.5 overflow-x-auto rounded-lg bg-muted/60 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                          {JSON.stringify(pendingApproval.args, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        onClick={() => void handleApprovalDecision(true)}
+                        disabled={submittingApproval}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Approve
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleApprovalDecision(false)}
+                        disabled={submittingApproval}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Reject
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {pendingQuestion && (
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                    <HelpCircle className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                        Agent Question
+                      </p>
+                      <p className="mt-0.5 text-sm text-foreground">{pendingQuestion.question}</p>
+                    </div>
+                    <form
+                      className="flex flex-wrap gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (questionReply.trim()) void handleSendUserReply(false);
+                      }}
+                    >
+                      <Input
+                        placeholder="Type your reply..."
+                        value={questionReply}
+                        onChange={(e) => setQuestionReply(e.target.value)}
+                        className="flex-1"
+                        autoFocus
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={submittingQuestionResp || !questionReply.trim()}
+                      >
+                        Reply
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleSendUserReply(true)}
+                        disabled={submittingQuestionResp}
+                      >
+                        Skip
+                      </Button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {pendingImageReq && (
               <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
                 <div className="flex items-start gap-3">
@@ -918,7 +1266,12 @@ export default function HomePage() {
               </div>
             )}
 
-            {sending && activeRunSteps.length === 0 && !pendingImageReq && (
+            {sending &&
+              activeRunSteps.length === 0 &&
+              !streamingText &&
+              !pendingImageReq &&
+              !pendingQuestion &&
+              !pendingApproval && (
               <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                 <span>Thinking…</span>
@@ -998,6 +1351,33 @@ export default function HomePage() {
         files={refFiles}
         onClose={() => setRefsOpen(false)}
         onChange={setRefFiles}
+      />
+
+      <EmailsModal
+        open={emailsOpen}
+        emails={emails}
+        postalConfigured={postalConfigured}
+        fromEmail={postalFromEmail}
+        loading={loadingEmails}
+        onClose={() => setEmailsOpen(false)}
+        onRefresh={loadEmails}
+        onChange={setEmails}
+      />
+
+      <MemoriesModal
+        open={memoriesOpen}
+        memories={memories}
+        onClose={() => setMemoriesOpen(false)}
+        onChange={setMemories}
+      />
+
+      <SchedulesModal
+        open={schedulesOpen}
+        schedules={schedules}
+        browsers={browsers}
+        onClose={() => setSchedulesOpen(false)}
+        onChange={setSchedules}
+        onOpenChat={(chatId) => void handleSelectChat(chatId)}
       />
 
       {/* Browsers & Pairing Modal */}

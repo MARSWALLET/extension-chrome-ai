@@ -13,11 +13,13 @@ const UuidParamSchema = z.object({ id: z.uuid() });
 const CreateChatBodySchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   browserId: z.uuid().nullable().optional(),
+  approvalMode: z.enum(["ask_first", "auto"]).default("auto"),
 });
 
 const UpdateChatBodySchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   browserId: z.uuid().nullable().optional(),
+  approvalMode: z.enum(["ask_first", "auto"]).optional(),
 });
 
 const ImageAttachmentSchema = z.object({
@@ -30,7 +32,19 @@ const SendMessageBodySchema = z.object({
   content: z.string().trim().min(1).max(10_000),
   browserId: z.uuid().nullable().optional(),
   browserMode: z.enum(["single", "all"]).default("single"),
+  approvalMode: z.enum(["ask_first", "auto"]).optional(),
   images: z.array(ImageAttachmentSchema).max(5).optional(),
+});
+
+const UserReplyBodySchema = z.object({
+  requestId: z.uuid(),
+  skipped: z.boolean().default(false),
+  answer: z.string().max(10_000).default(""),
+});
+
+const ApprovalBodySchema = z.object({
+  requestId: z.uuid(),
+  approved: z.boolean(),
 });
 
 const ImageResponseBodySchema = z.object({
@@ -82,6 +96,7 @@ export function registerChatRoutes(
       .values({
         title: parsed.data.title ?? "New Chat",
         browserId: parsed.data.browserId ?? null,
+        approvalMode: parsed.data.approvalMode,
       })
       .returning();
 
@@ -176,6 +191,7 @@ export function registerChatRoutes(
       .set({
         ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
         ...(parsed.data.browserId !== undefined ? { browserId: parsed.data.browserId } : {}),
+        ...(parsed.data.approvalMode !== undefined ? { approvalMode: parsed.data.approvalMode } : {}),
         updatedAt: new Date(),
       })
       .where(eq(schema.chats.id, params.data.id))
@@ -210,6 +226,40 @@ export function registerChatRoutes(
 
     const stopped = hub.stopChatRun(params.data.id);
     return reply.send({ stopped });
+  });
+
+  app.post("/api/chats/:id/user-reply", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    const parsed = UserReplyBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "Invalid reply payload" });
+    }
+
+    const resolved = hub.resolveUserAnswer(parsed.data.requestId, {
+      skipped: parsed.data.skipped,
+      answer: parsed.data.answer,
+    });
+
+    if (!resolved) {
+      return reply.code(404).send({ error: "Question already resolved or expired" });
+    }
+    return reply.send({ ok: true });
+  });
+
+  app.post("/api/chats/:id/approval", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    const parsed = ApprovalBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "Invalid approval payload" });
+    }
+
+    const resolved = hub.resolveApproval(parsed.data.requestId, parsed.data.approved);
+    if (!resolved) {
+      return reply.code(404).send({ error: "Approval request already resolved or expired" });
+    }
+    return reply.send({ ok: true });
   });
 
   app.post(
@@ -270,6 +320,7 @@ export function registerChatRoutes(
 
     const effectiveBrowserId =
       parsed.data.browserId !== undefined ? parsed.data.browserId : chat.browserId;
+    const effectiveApprovalMode = parsed.data.approvalMode ?? chat.approvalMode;
 
     // Auto-title chat on first message if still "New Chat"
     const nextTitle =
@@ -277,12 +328,17 @@ export function registerChatRoutes(
         ? parsed.data.content.slice(0, 60) + (parsed.data.content.length > 60 ? "…" : "")
         : chat.title;
 
-    if (nextTitle !== chat.title || effectiveBrowserId !== chat.browserId) {
+    if (
+      nextTitle !== chat.title ||
+      effectiveBrowserId !== chat.browserId ||
+      effectiveApprovalMode !== chat.approvalMode
+    ) {
       await db
         .update(schema.chats)
         .set({
           title: nextTitle,
           browserId: effectiveBrowserId,
+          approvalMode: effectiveApprovalMode,
           updatedAt: new Date(),
         })
         .where(eq(schema.chats.id, chat.id));
@@ -302,6 +358,7 @@ export function registerChatRoutes(
         chatId: chat.id,
         browserId: effectiveBrowserId,
         browserMode: parsed.data.browserMode,
+        approvalMode: effectiveApprovalMode,
         initialImages: parsed.data.images,
         config,
         db,

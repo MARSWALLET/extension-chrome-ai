@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
   ArrowUpDown,
+  Bookmark,
   Camera,
   Check,
   ChevronDown,
@@ -10,12 +11,15 @@ import {
   Clock,
   Eye,
   Globe,
+  HelpCircle,
   ImagePlus,
   Keyboard,
   Layers,
   ListChecks,
   Loader2,
+  Mail,
   MousePointerClick,
+  Send,
   Upload,
   Wrench,
   X,
@@ -63,6 +67,15 @@ function getToolIcon(toolName: string) {
       return ImagePlus;
     case "upload_file":
       return Upload;
+    case "list_emails":
+    case "read_email":
+      return Mail;
+    case "send_email":
+      return Send;
+    case "ask_user":
+      return HelpCircle;
+    case "save_memory":
+      return Bookmark;
     default:
       return Wrench;
   }
@@ -144,6 +157,25 @@ function describeTool(toolName: string, args: Record<string, unknown>): { title:
         ]
           .filter(Boolean)
           .join(" "),
+      };
+    case "list_emails":
+      return { title: "Checked email inbox" };
+    case "read_email":
+      return { title: "Read email" };
+    case "send_email":
+      return {
+        title: "Sent email",
+        detail: typeof args.to === "string" ? args.to : undefined,
+      };
+    case "ask_user":
+      return {
+        title: "Asked user",
+        detail: typeof args.question === "string" ? args.question.slice(0, 48) : undefined,
+      };
+    case "save_memory":
+      return {
+        title: "Saved memory",
+        detail: typeof args.content === "string" ? args.content.slice(0, 48) : undefined,
       };
     default:
       return { title: toolName };

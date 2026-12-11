@@ -8,7 +8,11 @@ import type { Database } from "./db/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerBrowserRoutes } from "./routes/browsers.js";
 import { registerChatRoutes } from "./routes/chats.js";
+import { registerEmailRoutes } from "./routes/emails.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { registerMemoryRoutes } from "./routes/memories.js";
+import { registerScheduleRoutes } from "./routes/schedules.js";
+import { startScheduler } from "./scheduler.js";
 import { WsHub } from "./ws/hub.js";
 
 export interface BuildAppOptions {
@@ -58,6 +62,16 @@ export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
     registerBrowserRoutes(app, config, db, hub);
     registerChatRoutes(app, config, db, hub);
     registerFileRoutes(app, config, db);
+    registerEmailRoutes(app, config, db, hub);
+    registerMemoryRoutes(app, config, db);
+    registerScheduleRoutes(app, config, db, hub);
+
+    if (config.NODE_ENV !== "test") {
+      const stopScheduler = startScheduler({ config, db, hub });
+      app.addHook("onClose", async () => {
+        stopScheduler();
+      });
+    }
   }
 
   return app;

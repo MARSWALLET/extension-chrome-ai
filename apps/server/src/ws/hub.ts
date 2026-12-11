@@ -88,6 +88,18 @@ interface PendingImageRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingUserAnswer {
+  chatId: string;
+  resolve: (result: { skipped: boolean; answer: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingApproval {
+  chatId: string;
+  resolve: (approved: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface ActiveRunControl {
   runId: string;
   controller: AbortController;
@@ -97,6 +109,8 @@ export class WsHub {
   private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private readonly pendingImageRequests = new Map<string, PendingImageRequest>();
+  private readonly pendingUserAnswers = new Map<string, PendingUserAnswer>();
+  private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly activeRuns = new Map<string, ActiveRunControl>();
   private readonly webClients = new Set<WebSocket>();
   private readonly extensionWss = new WebSocketServer({ noServer: true });
@@ -130,9 +144,95 @@ export class WsHub {
         pending.resolve({ skipped: true });
       }
     }
+    for (const [reqId, pending] of this.pendingUserAnswers.entries()) {
+      if (pending.chatId === chatId) {
+        clearTimeout(pending.timer);
+        this.pendingUserAnswers.delete(reqId);
+        pending.resolve({ skipped: true, answer: "" });
+      }
+    }
+    for (const [reqId, pending] of this.pendingApprovals.entries()) {
+      if (pending.chatId === chatId) {
+        clearTimeout(pending.timer);
+        this.pendingApprovals.delete(reqId);
+        pending.resolve(false);
+      }
+    }
     for (const entry of this.extensions.values()) {
       sendJson(entry.ws, { type: "cancel_run", runId: cur.runId });
     }
+    return true;
+  }
+
+  requestUserAnswer(
+    chatId: string,
+    runId: string,
+    question: string,
+    timeoutMs = 300_000,
+  ): Promise<{ skipped: boolean; answer: string }> {
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingUserAnswers.delete(requestId);
+        resolve({ skipped: true, answer: "" });
+      }, timeoutMs);
+
+      this.pendingUserAnswers.set(requestId, { chatId, resolve, timer });
+      this.broadcastToWeb({
+        type: "ask_user_required",
+        chatId,
+        runId,
+        requestId,
+        question,
+      });
+    });
+  }
+
+  resolveUserAnswer(requestId: string, result: { skipped: boolean; answer: string }): boolean {
+    const pending = this.pendingUserAnswers.get(requestId);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.pendingUserAnswers.delete(requestId);
+    pending.resolve(result);
+    return true;
+  }
+
+  requestApproval(
+    chatId: string,
+    runId: string,
+    stepId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    reason?: string,
+    timeoutMs = 300_000,
+  ): Promise<boolean> {
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(requestId);
+        resolve(false);
+      }, timeoutMs);
+
+      this.pendingApprovals.set(requestId, { chatId, resolve, timer });
+      this.broadcastToWeb({
+        type: "approval_required",
+        chatId,
+        runId,
+        requestId,
+        stepId,
+        toolName,
+        args,
+        reason,
+      });
+    });
+  }
+
+  resolveApproval(requestId: string, approved: boolean): boolean {
+    const pending = this.pendingApprovals.get(requestId);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.pendingApprovals.delete(requestId);
+    pending.resolve(approved);
     return true;
   }
 
