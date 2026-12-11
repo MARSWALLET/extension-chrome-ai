@@ -302,6 +302,30 @@ export async function runAgentTurn(params: {
     .where(eq(schema.messages.chatId, chatId))
     .orderBy(asc(schema.messages.createdAt));
 
+  const activeRefFiles = await db
+    .select()
+    .from(schema.mdFiles)
+    .where(eq(schema.mdFiles.inLibrary, true))
+    .orderBy(asc(schema.mdFiles.createdAt));
+
+  let referenceBlock = "";
+  if (activeRefFiles.length > 0) {
+    const parts: string[] = [];
+    let totalChars = 0;
+    const MAX_REF_CHARS = 24_000;
+    for (const file of activeRefFiles) {
+      if (totalChars >= MAX_REF_CHARS) break;
+      const remaining = MAX_REF_CHARS - totalChars;
+      const body =
+        file.content.length > remaining
+          ? `${file.content.slice(0, remaining)}\n... [truncated]`
+          : file.content;
+      parts.push(`### ${file.name}\n${body}`);
+      totalChars += body.length;
+    }
+    referenceBlock = `\n\n## User Reference Documents (.md)\nFollow these reference instructions, playbooks, and context carefully:\n\n${parts.join("\n\n---\n\n")}`;
+  }
+
   const onlineBrowsers = hub.getOnlineBrowsers();
   const isMulti = browserMode === "all";
   const hasTools = isMulti
@@ -363,7 +387,7 @@ export async function runAgentTurn(params: {
   }
 
   const conversation: ChatCompletionMessage[] = [
-    { role: "system", content: systemPrompt },
+    { role: "system", content: `${systemPrompt}${referenceBlock}` },
     ...historyRows.slice(-20).map((m) => ({
       role: m.role as "user" | "assistant",
       content: m.content,

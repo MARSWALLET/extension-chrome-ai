@@ -8,6 +8,7 @@ import type { Database } from "./db/index.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerBrowserRoutes } from "./routes/browsers.js";
 import { registerChatRoutes } from "./routes/chats.js";
+import { registerFileRoutes } from "./routes/files.js";
 import { WsHub } from "./ws/hub.js";
 
 export interface BuildAppOptions {
@@ -56,6 +57,7 @@ export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
     hub.attach(app, config);
     registerBrowserRoutes(app, config, db, hub);
     registerChatRoutes(app, config, db, hub);
+    registerFileRoutes(app, config, db);
   }
 
   return app;

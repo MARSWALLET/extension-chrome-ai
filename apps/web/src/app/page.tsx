@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileText,
   Globe,
   History,
   KeyRound,
@@ -26,12 +27,14 @@ import type {
   BrowserDto,
   ChatDto,
   CreatePairingCodeResponse,
+  MdFileDto,
   ServerToWebMessage,
 } from "@agent/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/markdown";
+import { ReferencesModal } from "@/components/references-modal";
 import { ToolCallGroup, type ToolStepItem } from "@/components/tool-call-group";
 import { apiFetch } from "@/lib/api";
 import { getWsUrl } from "@/lib/ws";
@@ -70,6 +73,10 @@ export default function HomePage() {
   // Drawers / modals (keeps main page completely plain)
   const [historyOpen, setHistoryOpen] = useState(false);
   const [browsersOpen, setBrowsersOpen] = useState(false);
+  const [refsOpen, setRefsOpen] = useState(false);
+
+  // Reference .md files state
+  const [refFiles, setRefFiles] = useState<MdFileDto[]>([]);
 
   // Browsers state
   const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
@@ -150,6 +157,13 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadRefFiles = useCallback(async () => {
+    const res = await apiFetch<{ files: MdFileDto[] }>("/api/files");
+    if (res.ok && res.data) {
+      setRefFiles(res.data.files);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -160,12 +174,12 @@ export default function HomePage() {
         return;
       }
       setStatus("authenticated");
-      await Promise.all([loadBrowsers(), loadChats()]);
+      await Promise.all([loadBrowsers(), loadChats(), loadRefFiles()]);
     })();
     return () => {
       active = false;
     };
-  }, [router, loadBrowsers, loadChats]);
+  }, [router, loadBrowsers, loadChats, loadRefFiles]);
 
   useEffect(() => {
     if (status !== "authenticated") return;
@@ -443,6 +457,7 @@ export default function HomePage() {
   const activeBrowsers = browsers.filter((b) => !b.revokedAt);
   const onlineBrowsers = activeBrowsers.filter((b) => b.online);
   const revokedBrowsers = browsers.filter((b) => Boolean(b.revokedAt));
+  const activeRefCount = refFiles.filter((f) => f.inLibrary).length;
   const isLanding = messages.length === 0 && activeRunSteps.length === 0 && !sending;
 
   // Map persisted steps to the assistant message immediately following them by timestamp
@@ -493,34 +508,49 @@ export default function HomePage() {
       />
 
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
-        <div className="relative inline-flex items-center">
-          <span className="pointer-events-none absolute left-2.5 text-muted-foreground">
-            {browserTarget === ALL_BROWSERS_VALUE ? (
-              <Layers className="h-3.5 w-3.5 text-primary" />
-            ) : browserTarget === NO_BROWSER_VALUE ? (
-              <Globe className="h-3.5 w-3.5" />
-            ) : (
-              <MonitorSmartphone className="h-3.5 w-3.5 text-emerald-600" />
-            )}
-          </span>
-          <select
-            aria-label="Select target browser"
-            value={browserTarget}
-            onChange={(e) => setBrowserTarget(e.target.value)}
-            disabled={sending}
-            className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none"
-          >
-            <option value={ALL_BROWSERS_VALUE}>
-              All online browsers ({onlineBrowsers.length})
-            </option>
-            {activeBrowsers.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} {b.online ? "● Online" : "○ Offline"}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative inline-flex items-center">
+            <span className="pointer-events-none absolute left-2.5 text-muted-foreground">
+              {browserTarget === ALL_BROWSERS_VALUE ? (
+                <Layers className="h-3.5 w-3.5 text-primary" />
+              ) : browserTarget === NO_BROWSER_VALUE ? (
+                <Globe className="h-3.5 w-3.5" />
+              ) : (
+                <MonitorSmartphone className="h-3.5 w-3.5 text-emerald-600" />
+              )}
+            </span>
+            <select
+              aria-label="Select target browser"
+              value={browserTarget}
+              onChange={(e) => setBrowserTarget(e.target.value)}
+              disabled={sending}
+              className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none"
+            >
+              <option value={ALL_BROWSERS_VALUE}>
+                All online browsers ({onlineBrowsers.length})
               </option>
-            ))}
-            <option value={NO_BROWSER_VALUE}>Chat only (no browser)</option>
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />
+              {activeBrowsers.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} {b.online ? "● Online" : "○ Offline"}
+                </option>
+              ))}
+              <option value={NO_BROWSER_VALUE}>Chat only (no browser)</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setRefsOpen(true)}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+              activeRefCount > 0
+                ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
+                : "border-border/80 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>{activeRefCount > 0 ? `${activeRefCount} .md ${activeRefCount === 1 ? "ref" : "refs"}` : "Add .md"}</span>
+          </button>
         </div>
 
         <button
@@ -730,6 +760,13 @@ export default function HomePage() {
           </aside>
         </div>
       )}
+
+      <ReferencesModal
+        open={refsOpen}
+        files={refFiles}
+        onClose={() => setRefsOpen(false)}
+        onChange={setRefFiles}
+      />
 
       {/* Browsers & Pairing Modal */}
       {browsersOpen && (
