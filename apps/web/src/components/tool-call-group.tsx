@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUpDown,
   Bookmark,
@@ -184,7 +185,7 @@ function describeTool(toolName: string, args: Record<string, unknown>): { title:
   }
 }
 
-export function ToolCallGroup({
+export const ToolCallGroup = memo(function ToolCallGroup({
   steps,
   isRunning = false,
   defaultExpanded = false,
@@ -344,12 +345,13 @@ export function ToolCallGroup({
                 key={`inline-${shot.id}`}
                 type="button"
                 onClick={() => setLightboxSrc(shot.screenshotDataUrl!)}
-                className="group relative w-full max-w-sm overflow-hidden rounded-xl border border-border bg-card text-left shadow-xs transition-all hover:border-primary/40 hover:shadow-sm cursor-pointer sm:w-auto sm:max-w-xs"
+                className="group relative w-full max-w-sm select-none overflow-hidden rounded-xl border border-border bg-card text-left shadow-xs transition-all hover:border-primary/40 hover:shadow-sm cursor-pointer sm:w-auto sm:max-w-xs"
               >
                 <div className="relative bg-muted/30">
                   <img
                     src={shot.screenshotDataUrl!}
                     alt={caption}
+                    draggable={false}
                     className="max-h-56 w-full object-contain sm:max-h-48"
                   />
                   <span className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white opacity-90 transition-opacity group-hover:opacity-100">
@@ -370,51 +372,55 @@ export function ToolCallGroup({
         </div>
       )}
 
-      {lightboxSrc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-black/90 backdrop-blur-xs"
-          onClick={() => setLightboxSrc(null)}
-        >
+      {lightboxSrc &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="flex shrink-0 items-center justify-between gap-2 px-4 py-3 text-white"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[100] flex flex-col bg-black/92"
+            style={{ height: "100dvh", width: "100%" }}
+            onClick={() => setLightboxSrc(null)}
           >
-            <span className="text-xs font-medium text-white/80">Screenshot</span>
-            <div className="flex items-center gap-2">
-              <a
-                href={lightboxSrc}
-                download={`screenshot-${Date.now()}.png`}
-                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-medium text-white hover:bg-white/25"
-              >
-                <Download className="h-4 w-4" />
-                <span>Save</span>
-              </a>
-              <button
-                type="button"
-                aria-label="Close screenshot"
-                onClick={() => setLightboxSrc(null)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            className="flex flex-1 items-center justify-center overflow-auto p-3 sm:p-6"
-            style={{ touchAction: "pinch-zoom pan-x pan-y" }}
-          >
-            <img
-              src={lightboxSrc}
-              alt="Full screenshot"
+            <div
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-4 py-3 text-white"
               onClick={(e) => e.stopPropagation()}
-              className="max-h-full max-w-full rounded-lg border border-white/15 object-contain shadow-2xl"
-            />
-          </div>
-        </div>
-      )}
+            >
+              <span className="text-xs font-medium text-white/80">Screenshot</span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxSrc}
+                  download={`screenshot-${Date.now()}.png`}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-medium text-white hover:bg-white/25"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Save</span>
+                </a>
+                <button
+                  type="button"
+                  aria-label="Close screenshot"
+                  onClick={() => setLightboxSrc(null)}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="flex flex-1 overflow-auto p-3 sm:p-6"
+              style={{ touchAction: "pinch-zoom pan-x pan-y" }}
+            >
+              <img
+                src={lightboxSrc}
+                alt="Full screenshot"
+                onClick={(e) => e.stopPropagation()}
+                className="m-auto max-h-[calc(100dvh-5.5rem)] max-w-full rounded-lg border border-white/15 object-contain shadow-2xl"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
-}
+});
