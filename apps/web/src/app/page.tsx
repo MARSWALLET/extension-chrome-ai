@@ -19,6 +19,7 @@ import {
   MonitorSmartphone,
   Pencil,
   RefreshCw,
+  Square,
   Trash2,
   Upload,
   Wifi,
@@ -128,6 +129,7 @@ export default function HomePage() {
   const [browserTarget, setBrowserTarget] = useState<string>(ALL_BROWSERS_VALUE);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [activeRunSteps, setActiveRunSteps] = useState<ToolStepItem[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
   const [pendingImageReq, setPendingImageReq] = useState<PendingImageUploadRequest | null>(null);
@@ -445,7 +447,20 @@ export default function HomePage() {
       );
     } finally {
       setSending(false);
+      setStopping(false);
       setPendingImageReq(null);
+    }
+  }
+
+  async function handleStopRun() {
+    const chatId = activeChatIdRef.current;
+    if (!chatId || stopping) return;
+    setStopping(true);
+    try {
+      await apiFetch(`/api/chats/${chatId}/stop`, { method: "POST" });
+      setPendingImageReq(null);
+    } catch {
+      // ignore
     }
   }
 
@@ -714,14 +729,27 @@ export default function HomePage() {
           </button>
         </div>
 
-        <button
-          type="submit"
-          disabled={sending || !draft.trim()}
-          aria-label="Send prompt"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-35"
-        >
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-        </button>
+        {sending ? (
+          <button
+            type="button"
+            onClick={() => void handleStopRun()}
+            disabled={stopping}
+            title="Stop agent"
+            aria-label="Stop agent"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-destructive text-destructive-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {stopping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            aria-label="Send prompt"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-35"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
+        )}
       </div>
     </form>
   );

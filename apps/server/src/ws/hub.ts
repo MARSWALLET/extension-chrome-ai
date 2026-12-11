@@ -83,19 +83,58 @@ interface PendingToolCall {
 }
 
 interface PendingImageRequest {
+  chatId: string;
   resolve: (result: UserImageResponse) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+interface ActiveRunControl {
+  runId: string;
+  controller: AbortController;
 }
 
 export class WsHub {
   private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private readonly pendingImageRequests = new Map<string, PendingImageRequest>();
+  private readonly activeRuns = new Map<string, ActiveRunControl>();
   private readonly webClients = new Set<WebSocket>();
   private readonly extensionWss = new WebSocketServer({ noServer: true });
   private readonly webWss = new WebSocketServer({ noServer: true });
 
   constructor(private readonly db: Database) {}
+
+  registerActiveRun(chatId: string, runId: string, controller: AbortController): void {
+    const prev = this.activeRuns.get(chatId);
+    if (prev) {
+      prev.controller.abort();
+    }
+    this.activeRuns.set(chatId, { runId, controller });
+  }
+
+  clearActiveRun(chatId: string, runId: string): void {
+    const cur = this.activeRuns.get(chatId);
+    if (cur && cur.runId === runId) {
+      this.activeRuns.delete(chatId);
+    }
+  }
+
+  stopChatRun(chatId: string): boolean {
+    const cur = this.activeRuns.get(chatId);
+    if (!cur) return false;
+    cur.controller.abort();
+    for (const [reqId, pending] of this.pendingImageRequests.entries()) {
+      if (pending.chatId === chatId) {
+        clearTimeout(pending.timer);
+        this.pendingImageRequests.delete(reqId);
+        pending.resolve({ skipped: true });
+      }
+    }
+    for (const entry of this.extensions.values()) {
+      sendJson(entry.ws, { type: "cancel_run", runId: cur.runId });
+    }
+    return true;
+  }
 
   requestUserImage(
     chatId: string,
@@ -111,7 +150,7 @@ export class WsHub {
         resolve({ skipped: true });
       }, timeoutMs);
 
-      this.pendingImageRequests.set(requestId, { resolve, timer });
+      this.pendingImageRequests.set(requestId, { chatId, resolve, timer });
       this.broadcastToWeb({
         type: "image_upload_required",
         chatId,

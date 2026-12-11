@@ -200,6 +200,18 @@ export function registerChatRoutes(
     return reply.send({ deleted: true });
   });
 
+  app.post("/api/chats/:id/stop", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    const params = UuidParamSchema.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: "Invalid chat ID" });
+    }
+
+    const stopped = hub.stopChatRun(params.data.id);
+    return reply.send({ stopped });
+  });
+
   app.post(
     "/api/chats/:id/image-response",
     { bodyLimit: 20 * 1024 * 1024 },

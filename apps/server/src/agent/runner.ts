@@ -459,20 +459,41 @@ export async function runAgentTurn(params: {
   let finalText = "";
   const createdSteps: Array<typeof schema.actionSteps.$inferSelect> = [];
 
+  const controller = new AbortController();
+  const controlRunId = runId ?? randomUUID();
+  hub.registerActiveRun(chatId, controlRunId, controller);
+
+  let wasStopped = false;
+
   try {
     for (let iteration = 0; iteration < config.AGENT_MAX_STEPS; iteration += 1) {
-      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${config.DEEPSEEK_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: config.AI_MODEL,
-          messages: conversation,
-          ...(tools ? { tools, tool_choice: "auto" } : {}),
-        }),
-      });
+      if (controller.signal.aborted) {
+        wasStopped = true;
+        break;
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(`${baseUrl}/v1/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${config.DEEPSEEK_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model: config.AI_MODEL,
+            messages: conversation,
+            ...(tools ? { tools, tool_choice: "auto" } : {}),
+          }),
+          signal: controller.signal,
+        });
+      } catch (fetchErr) {
+        if (controller.signal.aborted) {
+          wasStopped = true;
+          break;
+        }
+        throw fetchErr;
+      }
 
       const body = (await response.json()) as DeepSeekResponse;
       if (!response.ok) {
@@ -500,6 +521,10 @@ export async function runAgentTurn(params: {
       });
 
       for (const tc of toolCalls) {
+        if (controller.signal.aborted) {
+          wasStopped = true;
+          break;
+        }
         stepIndex += 1;
         const toolNameRaw = tc.function.name;
         let parsedArgs: Record<string, unknown> = {};
@@ -677,7 +702,9 @@ export async function runAgentTurn(params: {
       }
     }
 
-    if (!finalText) {
+    if (wasStopped) {
+      finalText = finalText || "_Stopped by user._";
+    } else if (!finalText) {
       finalText = "Reached the maximum number of tool steps for this turn.";
     }
 
@@ -701,17 +728,18 @@ export async function runAgentTurn(params: {
       .set({ updatedAt: new Date() })
       .where(eq(schema.chats.id, chatId));
 
+    const finalRunStatus = wasStopped ? "stopped" : "completed";
     if (runId) {
       await db
         .update(schema.agentRuns)
-        .set({ status: "completed", endedAt: new Date() })
+        .set({ status: finalRunStatus, endedAt: new Date() })
         .where(eq(schema.agentRuns.id, runId));
 
       hub.broadcastToWeb({
         type: "run_status",
         chatId,
         runId,
-        status: "completed",
+        status: finalRunStatus,
         currentStep: stepIndex,
         maxSteps: config.AGENT_MAX_STEPS,
       });
@@ -747,5 +775,7 @@ export async function runAgentTurn(params: {
       });
     }
     throw err;
+  } finally {
+    hub.clearActiveRun(chatId, controlRunId);
   }
 }

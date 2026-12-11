@@ -170,104 +170,105 @@ export function ToolCallGroup({
   const activeDesc = activeStep ? describeTool(activeStep.toolName, activeStep.args) : null;
 
   return (
-    <div className="my-2">
-      <div className="overflow-hidden rounded-xl border border-border/80 bg-muted/25 transition-colors">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors hover:bg-muted/40"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            {isRunning || activeStep ? (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-            ) : failedCount > 0 ? (
-              <XCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-            ) : (
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
-                <Check className="h-2.5 w-2.5" />
-              </span>
-            )}
-            <span className="truncate font-medium text-foreground/90">
-              {activeDesc
-                ? `${activeDesc.title}${activeDesc.detail ? ` · ${activeDesc.detail}` : ""}…`
-                : `Used ${steps.length} browser ${steps.length === 1 ? "action" : "actions"}`}
-            </span>
-          </div>
-          <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          </span>
-        </button>
+    <div className="my-1.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/35 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0" />
+        )}
+        {isRunning || activeStep ? (
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
+        ) : failedCount > 0 ? (
+          <XCircle className="h-3 w-3 shrink-0 text-amber-500" />
+        ) : (
+          <Check className="h-3 w-3 shrink-0 text-emerald-600" />
+        )}
+        <span className="truncate">
+          {activeDesc
+            ? `${activeDesc.title}${activeDesc.detail ? ` · ${activeDesc.detail}` : ""}…`
+            : `${steps.length} ${steps.length === 1 ? "action" : "actions"}`}
+        </span>
+      </button>
 
-        {expanded && (
-          <div className="border-t border-border/60 px-3 py-2">
-            <div className="relative space-y-1.5 pl-4 before:absolute before:top-2 before:bottom-2 before:left-[7px] before:w-px before:bg-border/80">
-              {steps.map((step) => {
-                const Icon = getToolIcon(step.toolName);
-                const desc = describeTool(step.toolName, step.args);
-                const browserTag = typeof step.args._browser === "string" ? step.args._browser : null;
-                const isStepRunning = step.status === "started";
-                const isStepFailed = step.status === "failed" || Boolean(step.error);
-                const isDetailOpen = openStepId === step.id;
+      {expanded && (
+        <div className="mt-1.5 ml-2 border-l border-border/80 pl-3">
+          <div className="space-y-1">
+            {steps.map((step) => {
+              const Icon = getToolIcon(step.toolName);
+              const desc = describeTool(step.toolName, step.args);
+              const browserTag = typeof step.args._browser === "string" ? step.args._browser : null;
+              const isStepRunning = step.status === "started";
+              const isStepFailed = step.status === "failed" || Boolean(step.error);
+              const isDetailOpen = openStepId === step.id;
 
-                const cleanArgs = { ...step.args };
-                delete cleanArgs._browser;
+              const cleanArgs = { ...step.args };
+              delete cleanArgs._browser;
 
-                return (
-                  <div key={step.id} className="relative">
-                    <span
-                      className={`absolute top-2 -left-4 flex h-3.5 w-3.5 items-center justify-center rounded-full border bg-background ${
-                        isStepRunning
-                          ? "border-primary text-primary"
-                          : isStepFailed
-                            ? "border-destructive/60 text-destructive"
-                            : "border-emerald-500/50 text-emerald-600"
-                      }`}
-                    >
-                      {isStepRunning ? (
-                        <Loader2 className="h-2 w-2 animate-spin" />
-                      ) : isStepFailed ? (
-                        <X className="h-2 w-2" />
-                      ) : (
-                        <Check className="h-2 w-2" />
-                      )}
-                    </span>
+              return (
+                <div key={step.id} className="rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setOpenStepId(isDetailOpen ? null : step.id)}
+                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs transition-colors hover:bg-muted/50"
+                  >
+                    {isDetailOpen ? (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    )}
+                    {isStepRunning ? (
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
+                    ) : isStepFailed ? (
+                      <X className="h-3 w-3 shrink-0 text-destructive" />
+                    ) : (
+                      <Check className="h-3 w-3 shrink-0 text-emerald-600" />
+                    )}
+                    <Icon className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    <span className="font-medium text-foreground/90">{desc.title}</span>
+                    {desc.detail && (
+                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        {desc.detail}
+                      </span>
+                    )}
+                    {browserTag && (
+                      <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        {browserTag}
+                      </span>
+                    )}
+                  </button>
 
-                    <div className="rounded-lg border border-transparent px-2 py-1 transition-colors hover:border-border/60 hover:bg-background/70">
-                      <button
-                        type="button"
-                        onClick={() => setOpenStepId(isDetailOpen ? null : step.id)}
-                        className="flex w-full items-center justify-between gap-2 text-left text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          <span className="font-medium text-foreground/90">{desc.title}</span>
-                          {desc.detail && (
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
-                              {desc.detail}
-                            </span>
-                          )}
-                          {browserTag && (
-                            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                              {browserTag}
-                            </span>
-                          )}
+                  {step.error && (
+                    <p className="mt-0.5 ml-6 rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+                      {step.error}
+                    </p>
+                  )}
+
+                  {isDetailOpen && (
+                    <div className="mt-1 ml-5 space-y-1.5 border-l border-border/70 pl-3">
+                      {Object.keys(cleanArgs).length > 0 && (
+                        <div className="rounded-md bg-muted/50 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                          <span className="font-semibold text-foreground/80">input: </span>
+                          <span className="break-all">{JSON.stringify(cleanArgs)}</span>
                         </div>
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                          {isDetailOpen ? "Hide" : "Details"}
-                        </span>
-                      </button>
-
-                      {step.error && (
-                        <p className="mt-1 rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
-                          {step.error}
-                        </p>
                       )}
-
+                      {step.result !== undefined && step.result !== null && (
+                        <div className="rounded-md bg-muted/50 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                          <span className="font-semibold text-foreground/80">output: </span>
+                          <span className="break-all">
+                            {JSON.stringify(step.result).slice(0, 600)}
+                          </span>
+                        </div>
+                      )}
                       {step.screenshotDataUrl && (
                         <button
                           type="button"
                           onClick={() => setLightboxSrc(step.screenshotDataUrl!)}
-                          className="mt-2 block overflow-hidden rounded-lg border border-border/80 shadow-xs transition-opacity hover:opacity-90"
+                          className="block overflow-hidden rounded-lg border border-border/80 shadow-xs transition-opacity hover:opacity-90"
                         >
                           <img
                             src={step.screenshotDataUrl}
@@ -276,33 +277,14 @@ export function ToolCallGroup({
                           />
                         </button>
                       )}
-
-                      {isDetailOpen && (
-                        <div className="mt-1.5 space-y-1 rounded-md bg-muted/60 p-2 font-mono text-[11px] text-muted-foreground">
-                          {Object.keys(cleanArgs).length > 0 && (
-                            <div>
-                              <span className="font-semibold text-foreground/80">args: </span>
-                              <span className="break-all">{JSON.stringify(cleanArgs)}</span>
-                            </div>
-                          )}
-                          {step.result !== undefined && step.result !== null && (
-                            <div>
-                              <span className="font-semibold text-foreground/80">result: </span>
-                              <span className="break-all">
-                                {JSON.stringify(step.result).slice(0, 600)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {lightboxSrc && (
         <div
