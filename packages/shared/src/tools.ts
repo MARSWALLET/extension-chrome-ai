@@ -47,6 +47,7 @@ export const ServerToolNameSchema = z.enum([
   "list_emails",
   "read_email",
   "send_email",
+  "delete_email",
 ]);
 export type ServerToolName = z.infer<typeof ServerToolNameSchema>;
 

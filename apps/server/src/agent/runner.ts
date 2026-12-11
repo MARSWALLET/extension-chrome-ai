@@ -379,6 +379,23 @@ function buildToolDefinitions(options: {
         },
       },
     },
+    {
+      type: "function",
+      function: {
+        name: "delete_email",
+        description:
+          "Delete a specific email by its UUID from list_emails, or pass deleteAll: true to clear all stored emails (or filter by direction).",
+        parameters: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Email UUID to delete" },
+            deleteAll: { type: "boolean", description: "Set true to delete all emails (optionally matching direction)" },
+            direction: { type: "string", enum: ["inbound", "outbound"], description: "Optional direction filter when deleteAll is true" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
     ...(hasPostal
       ? [
           {
@@ -1068,6 +1085,33 @@ export async function runAgentTurn(params: {
               htmlBody: emailRow.htmlBody,
               createdAt: emailRow.createdAt.toISOString(),
             };
+          }
+        } else if (toolNameRaw === "delete_email") {
+          const emailId = typeof parsedArgs.id === "string" ? parsedArgs.id.trim() : "";
+          const deleteAll = Boolean(parsedArgs.deleteAll);
+          const dir = parsedArgs.direction === "inbound" || parsedArgs.direction === "outbound" ? parsedArgs.direction : null;
+
+          if (deleteAll) {
+            if (dir) {
+              await db.delete(schema.emails).where(eq(schema.emails.direction, dir));
+            } else {
+              await db.delete(schema.emails);
+            }
+            resultOk = true;
+            resultData = { deletedAll: true, direction: dir ?? "all" };
+          } else if (emailId) {
+            const deleted = await db
+              .delete(schema.emails)
+              .where(eq(schema.emails.id, emailId))
+              .returning({ id: schema.emails.id });
+            if (deleted.length === 0) {
+              resultError = `Email "${emailId}" not found.`;
+            } else {
+              resultOk = true;
+              resultData = { deleted: true, id: emailId };
+            }
+          } else {
+            resultError = "Provide either id or deleteAll: true.";
           }
         } else if (toolNameRaw === "send_email") {
           const sendRes = await sendPostalEmail({

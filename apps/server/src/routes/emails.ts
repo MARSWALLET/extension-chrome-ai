@@ -327,6 +327,13 @@ export function registerEmailRoutes(
     return reply.send({ deleted: true });
   });
 
+  app.delete("/api/emails", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+
+    await db.delete(schema.emails);
+    return reply.send({ deletedAll: true });
+  });
+
   // Postal HTTP webhook for incoming messages (supports JSON payloads, base64 raw RFC2822, and X-Postal-Signature)
   void app.register(async (webhookScope) => {
     webhookScope.addContentTypeParser(

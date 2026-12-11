@@ -80,6 +80,7 @@ function getToolIcon(toolName: string) {
       return Upload;
     case "list_emails":
     case "read_email":
+    case "delete_email":
       return Mail;
     case "send_email":
       return Send;
@@ -173,6 +174,11 @@ function describeTool(toolName: string, args: Record<string, unknown>): { title:
       return { title: "Checked email inbox" };
     case "read_email":
       return { title: "Read email" };
+    case "delete_email":
+      return {
+        title: args.deleteAll ? "Cleared emails" : "Deleted email",
+        detail: typeof args.id === "string" ? args.id.slice(0, 8) : undefined,
+      };
     case "send_email":
       return {
         title: "Sent email",

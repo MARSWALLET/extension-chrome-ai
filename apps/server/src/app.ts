@@ -31,6 +31,7 @@ export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
   await app.register(fastifyCors, {
     origin: config.WEB_ORIGIN.split(",").map((s) => s.trim()),
     credentials: true,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
   await app.register(fastifyRateLimit, {
     global: false,

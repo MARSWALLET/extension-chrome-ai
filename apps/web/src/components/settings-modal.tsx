@@ -220,11 +220,25 @@ export function SettingsModal({
   }
 
   async function handleDeleteEmail(id: string) {
+    setError(null);
     const res = await apiFetch(`/api/emails/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      onEmailsChange(emails.filter((e) => e.id !== id));
-      if (selectedEmailId === id) setSelectedEmailId(null);
+    if (!res.ok) {
+      setError(res.error ?? "Failed to delete email");
+      return;
     }
+    onEmailsChange(emails.filter((e) => e.id !== id));
+    if (selectedEmailId === id) setSelectedEmailId(null);
+  }
+
+  async function handleClearAllEmails() {
+    setError(null);
+    const res = await apiFetch("/api/emails", { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Failed to clear emails");
+      return;
+    }
+    onEmailsChange([]);
+    setSelectedEmailId(null);
   }
 
   // --- MD Refs actions ---
@@ -654,9 +668,19 @@ export function SettingsModal({
                         From: {selectedEmail.fromAddress} → {selectedEmail.toAddress}
                       </p>
                     </div>
-                    <Button variant="ghost" size="sm" onClick={() => setSelectedEmailId(null)}>
-                      Back
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => void handleDeleteEmail(selectedEmail.id)}
+                        title="Delete email"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setSelectedEmailId(null)}>
+                        Back
+                      </Button>
+                    </div>
                   </div>
                   <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted/40 p-3 font-sans text-xs">
                     {selectedEmail.plainBody || selectedEmail.htmlBody || "(Empty body)"}
@@ -664,14 +688,26 @@ export function SettingsModal({
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-muted-foreground">
                       AI can receive on any <code className="font-mono">*@marspanel.app</code> address
                     </span>
-                    <Button size="sm" onClick={() => setComposingEmail(true)} disabled={!postalConfigured}>
-                      <Send className="h-3.5 w-3.5" />
-                      Send Email
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      {emails.length > 0 && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleClearAllEmails()}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          Clear all
+                        </Button>
+                      )}
+                      <Button size="sm" onClick={() => setComposingEmail(true)} disabled={!postalConfigured}>
+                        <Send className="h-3.5 w-3.5" />
+                        Send Email
+                      </Button>
+                    </div>
                   </div>
                   {emails.length === 0 ? (
                     <p className="py-8 text-center text-xs text-muted-foreground">No emails received or sent yet.</p>
