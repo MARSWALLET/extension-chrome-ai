@@ -3,25 +3,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Bot,
+  ArrowUp,
   Check,
-  CheckCircle2,
+  ChevronDown,
   Copy,
+  Globe,
+  History,
   KeyRound,
+  Layers,
   Loader2,
   LogOut,
-  MessageSquare,
+  MessageSquarePlus,
   MonitorSmartphone,
   Pencil,
-  Plus,
   RefreshCw,
-  Send,
   Trash2,
-  User,
   Wifi,
   WifiOff,
-  Wrench,
-  XCircle,
+  X,
 } from "lucide-react";
 import type {
   BrowserDto,
@@ -31,9 +30,9 @@ import type {
 } from "@agent/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/markdown";
+import { ToolCallGroup, type ToolStepItem } from "@/components/tool-call-group";
 import { apiFetch } from "@/lib/api";
 import { getWsUrl } from "@/lib/ws";
 
@@ -48,18 +47,8 @@ interface MessageDto {
   createdAt: string;
 }
 
-interface StepDto {
-  id: string;
-  runId: string;
-  stepIndex: number;
-  toolName: string;
-  args: Record<string, unknown>;
-  status?: "started" | "completed" | "failed" | "awaiting_approval";
-  result?: unknown;
-  screenshotDataUrl?: string | null;
-  error?: string | null;
-  createdAt?: string;
-}
+const ALL_BROWSERS_VALUE = "__all__";
+const NO_BROWSER_VALUE = "__none__";
 
 function formatRelativeTime(iso: string | null): string {
   if (!iso) return "Never";
@@ -76,9 +65,11 @@ function formatRelativeTime(iso: string | null): string {
 export default function HomePage() {
   const router = useRouter();
   const [status, setStatus] = useState<"loading" | "authenticated">("loading");
-  const [activeTab, setActiveTab] = useState<"chat" | "browsers">("chat");
-  const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+
+  // Drawers / modals (keeps main page completely plain)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [browsersOpen, setBrowsersOpen] = useState(false);
 
   // Browsers state
   const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
@@ -93,16 +84,18 @@ export default function HomePage() {
   const [chats, setChats] = useState<ChatDto[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageDto[]>([]);
-  const [steps, setSteps] = useState<StepDto[]>([]);
-  const [selectedBrowserId, setSelectedBrowserId] = useState<string | null>(null);
+  const [steps, setSteps] = useState<ToolStepItem[]>([]);
+  // Target can be a browser UUID, "__all__" (multi-browser mode), or "__none__"
+  const [browserTarget, setBrowserTarget] = useState<string>(ALL_BROWSERS_VALUE);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const [runProgress, setRunProgress] = useState<{ step: number; maxSteps: number } | null>(null);
+  const [activeRunSteps, setActiveRunSteps] = useState<ToolStepItem[]>([]);
 
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
@@ -110,7 +103,7 @@ export default function HomePage() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, steps, sending]);
+  }, [messages, activeRunSteps, sending]);
 
   const loadBrowsers = useCallback(async () => {
     setLoadingBrowsers(true);
@@ -118,9 +111,16 @@ export default function HomePage() {
       const res = await apiFetch<{ browsers: BrowserDto[] }>("/api/browsers");
       if (res.ok && res.data) {
         setBrowsers(res.data.browsers);
-        const firstOnline = res.data.browsers.find((b) => !b.revokedAt && b.online);
-        const firstActive = res.data.browsers.find((b) => !b.revokedAt);
-        setSelectedBrowserId((cur) => cur ?? firstOnline?.id ?? firstActive?.id ?? null);
+        const online = res.data.browsers.filter((b) => !b.revokedAt && b.online);
+        setBrowserTarget((cur) => {
+          if (cur !== ALL_BROWSERS_VALUE && cur !== NO_BROWSER_VALUE) {
+            const stillExists = res.data!.browsers.some((b) => b.id === cur && !b.revokedAt);
+            if (stillExists) return cur;
+          }
+          if (online.length > 1) return ALL_BROWSERS_VALUE;
+          if (online.length === 1) return online[0]!.id;
+          return ALL_BROWSERS_VALUE;
+        });
       }
     } finally {
       setLoadingBrowsers(false);
@@ -128,7 +128,7 @@ export default function HomePage() {
   }, []);
 
   const loadChatDetails = useCallback(async (chatId: string) => {
-    const res = await apiFetch<{ chat: ChatDto; messages: MessageDto[]; steps: StepDto[] }>(
+    const res = await apiFetch<{ chat: ChatDto; messages: MessageDto[]; steps: ToolStepItem[] }>(
       `/api/chats/${chatId}`,
     );
     if (res.ok && res.data) {
@@ -139,9 +139,7 @@ export default function HomePage() {
           status: s.error ? "failed" : "completed",
         })),
       );
-      if (res.data.chat.browserId) {
-        setSelectedBrowserId(res.data.chat.browserId);
-      }
+      setActiveRunSteps([]);
     }
   }, []);
 
@@ -149,13 +147,8 @@ export default function HomePage() {
     const res = await apiFetch<{ chats: ChatDto[] }>("/api/chats");
     if (res.ok && res.data) {
       setChats(res.data.chats);
-      if (!activeChatIdRef.current && res.data.chats.length > 0) {
-        const first = res.data.chats[0]!;
-        setActiveChatId(first.id);
-        await loadChatDetails(first.id);
-      }
     }
-  }, [loadChatDetails]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -167,15 +160,7 @@ export default function HomePage() {
         return;
       }
       setStatus("authenticated");
-
-      const health = await apiFetch<{ status: string; db: string }>("/health");
-      if (active) {
-        setServerHealthy(health.ok && health.data?.status === "ok");
-      }
-
-      if (active) {
-        await Promise.all([loadBrowsers(), loadChats()]);
-      }
+      await Promise.all([loadBrowsers(), loadChats()]);
     })();
     return () => {
       active = false;
@@ -219,23 +204,20 @@ export default function HomePage() {
                   : b,
               );
             });
-            if (msg.online) {
-              setSelectedBrowserId((cur) => cur ?? msg.browserId);
-            }
           } else if (msg.type === "step_event" && msg.chatId === activeChatIdRef.current) {
-            setSteps((prev) => {
+            const nextItem: ToolStepItem = {
+              id: msg.stepId,
+              runId: msg.runId,
+              stepIndex: msg.stepIndex,
+              toolName: msg.toolName,
+              args: msg.args,
+              status: msg.status,
+              result: msg.result,
+              error: msg.error ?? null,
+              screenshotDataUrl: msg.screenshotDataUrl ?? null,
+            };
+            setActiveRunSteps((prev) => {
               const idx = prev.findIndex((s) => s.id === msg.stepId);
-              const nextItem: StepDto = {
-                id: msg.stepId,
-                runId: msg.runId,
-                stepIndex: msg.stepIndex,
-                toolName: msg.toolName,
-                args: msg.args,
-                status: msg.status,
-                result: msg.result,
-                error: msg.error ?? null,
-                screenshotDataUrl: msg.screenshotDataUrl ?? null,
-              };
               if (idx >= 0) {
                 const copy = [...prev];
                 copy[idx] = nextItem;
@@ -243,12 +225,6 @@ export default function HomePage() {
               }
               return [...prev, nextItem];
             });
-          } else if (msg.type === "run_status" && msg.chatId === activeChatIdRef.current) {
-            if (msg.status === "running") {
-              setRunProgress({ step: msg.currentStep, maxSteps: msg.maxSteps });
-            } else {
-              setRunProgress(null);
-            }
           }
         } catch {
           // Ignore invalid payloads
@@ -286,27 +262,20 @@ export default function HomePage() {
     router.replace("/login");
   }
 
-  async function handleCreateChat(): Promise<string | null> {
-    setError(null);
-    const res = await apiFetch<{ chat: ChatDto }>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({ browserId: selectedBrowserId }),
-    });
-    if (!res.ok || !res.data) {
-      setError(res.error ?? "Failed to create chat");
-      return null;
-    }
-    const created = res.data.chat;
-    setChats((prev) => [created, ...prev]);
-    setActiveChatId(created.id);
+  function handleNewChat() {
+    setActiveChatId(null);
     setMessages([]);
     setSteps([]);
-    return created.id;
+    setActiveRunSteps([]);
+    setError(null);
+    setHistoryOpen(false);
+    textareaRef.current?.focus();
   }
 
   async function handleSelectChat(chatId: string) {
     setActiveChatId(chatId);
     setError(null);
+    setHistoryOpen(false);
     await loadChatDetails(chatId);
   }
 
@@ -319,9 +288,7 @@ export default function HomePage() {
     }
     setChats((prev) => prev.filter((c) => c.id !== chatId));
     if (activeChatId === chatId) {
-      setActiveChatId(null);
-      setMessages([]);
-      setSteps([]);
+      handleNewChat();
     }
   }
 
@@ -333,15 +300,30 @@ export default function HomePage() {
     setError(null);
     setSending(true);
     setDraft("");
+    setActiveRunSteps([]);
+
+    const browserMode = browserTarget === ALL_BROWSERS_VALUE ? "all" : "single";
+    const browserId =
+      browserTarget === ALL_BROWSERS_VALUE || browserTarget === NO_BROWSER_VALUE
+        ? null
+        : browserTarget;
 
     let chatId = activeChatId;
     if (!chatId) {
-      chatId = await handleCreateChat();
-      if (!chatId) {
+      const createdRes = await apiFetch<{ chat: ChatDto }>("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({ browserId }),
+      });
+      if (!createdRes.ok || !createdRes.data) {
+        setError(createdRes.error ?? "Failed to start chat");
         setSending(false);
         setDraft(content);
         return;
       }
+      chatId = createdRes.data.chat.id;
+      activeChatIdRef.current = chatId;
+      setActiveChatId(chatId);
+      setChats((prev) => [createdRes.data!.chat, ...prev]);
     }
 
     const optimisticUser: MessageDto = {
@@ -361,9 +343,10 @@ export default function HomePage() {
         chatTitle: string;
         userMessage: MessageDto | null;
         assistantMessage: MessageDto;
+        steps?: ToolStepItem[];
       }>(`/api/chats/${chatId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content, browserId: selectedBrowserId }),
+        body: JSON.stringify({ content, browserId, browserMode }),
       });
 
       if (!res.ok || !res.data) {
@@ -371,18 +354,27 @@ export default function HomePage() {
         return;
       }
 
+      const returnedSteps = (res.data.steps ?? []).map((s) => ({
+        ...s,
+        status: (s.error ? "failed" : "completed") as "failed" | "completed",
+      }));
+
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== optimisticUser.id),
         ...(res.data!.userMessage ? [res.data!.userMessage] : [optimisticUser]),
         res.data!.assistantMessage,
       ]);
 
+      if (returnedSteps.length > 0) {
+        setSteps((prev) => [...prev, ...returnedSteps]);
+      }
+      setActiveRunSteps([]);
+
       setChats((prev) =>
         prev.map((c) => (c.id === chatId ? { ...c, title: res.data!.chatTitle } : c)),
       );
     } finally {
       setSending(false);
-      setRunProgress(null);
     }
   }
 
@@ -442,90 +434,275 @@ export default function HomePage() {
 
   if (status === "loading") {
     return (
-      <main className="flex min-h-screen items-center justify-center p-4">
-        <p className="text-sm text-muted-foreground">Checking session...</p>
+      <main className="flex min-h-screen items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
       </main>
     );
   }
 
   const activeBrowsers = browsers.filter((b) => !b.revokedAt);
-  const onlineCount = activeBrowsers.filter((b) => b.online).length;
+  const onlineBrowsers = activeBrowsers.filter((b) => b.online);
   const revokedBrowsers = browsers.filter((b) => Boolean(b.revokedAt));
-  const selectedBrowser = activeBrowsers.find((b) => b.id === selectedBrowserId) ?? null;
+  const isLanding = messages.length === 0 && activeRunSteps.length === 0 && !sending;
+
+  // Map persisted steps to the assistant message immediately following them by timestamp
+  const stepsByAssistantMsg = new Map<string, ToolStepItem[]>();
+  const orphanSteps: ToolStepItem[] = [];
+  const assistantMessages = messages.filter((m) => m.role === "assistant");
+  for (const step of steps) {
+    const stepTime = step.createdAt ? new Date(step.createdAt).getTime() : 0;
+    const owner = assistantMessages.find((m) => new Date(m.createdAt).getTime() >= stepTime - 2000);
+    if (owner) {
+      const list = stepsByAssistantMsg.get(owner.id) ?? [];
+      list.push(step);
+      stepsByAssistantMsg.set(owner.id, list);
+    } else {
+      orphanSteps.push(step);
+    }
+  }
+
+  const renderPromptBox = (centered: boolean) => (
+    <form
+      onSubmit={handleSendMessage}
+      className={`w-full rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-primary/40 focus-within:shadow-md ${
+        centered ? "max-w-2xl" : "max-w-3xl"
+      }`}
+    >
+      <textarea
+        ref={textareaRef}
+        rows={centered ? 3 : 2}
+        placeholder={
+          browserTarget === ALL_BROWSERS_VALUE
+            ? onlineBrowsers.length > 0
+              ? `Prompt across ${onlineBrowsers.length} online ${onlineBrowsers.length === 1 ? "browser" : "browsers"}...`
+              : "Pair a browser or ask anything..."
+            : browserTarget === NO_BROWSER_VALUE
+              ? "Ask anything (chat only)..."
+              : `Prompt ${activeBrowsers.find((b) => b.id === browserTarget)?.name ?? "browser"}...`
+        }
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            void handleSendMessage();
+          }
+        }}
+        disabled={sending}
+        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
+      />
+
+      <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
+        <div className="relative inline-flex items-center">
+          <span className="pointer-events-none absolute left-2.5 text-muted-foreground">
+            {browserTarget === ALL_BROWSERS_VALUE ? (
+              <Layers className="h-3.5 w-3.5 text-primary" />
+            ) : browserTarget === NO_BROWSER_VALUE ? (
+              <Globe className="h-3.5 w-3.5" />
+            ) : (
+              <MonitorSmartphone className="h-3.5 w-3.5 text-emerald-600" />
+            )}
+          </span>
+          <select
+            aria-label="Select target browser"
+            value={browserTarget}
+            onChange={(e) => setBrowserTarget(e.target.value)}
+            disabled={sending}
+            className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none"
+          >
+            <option value={ALL_BROWSERS_VALUE}>
+              All online browsers ({onlineBrowsers.length})
+            </option>
+            {activeBrowsers.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} {b.online ? "● Online" : "○ Offline"}
+              </option>
+            ))}
+            <option value={NO_BROWSER_VALUE}>Chat only (no browser)</option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />
+        </div>
+
+        <button
+          type="submit"
+          disabled={sending || !draft.trim()}
+          aria-label="Send prompt"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-35"
+        >
+          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+        </button>
+      </div>
+    </form>
+  );
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="border-b border-border bg-card">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <MonitorSmartphone className="h-5 w-5 text-primary" />
-              <span className="font-semibold tracking-tight">Personal Browser Agent</span>
-            </div>
-            <nav className="flex items-center gap-1">
-              <Button
-                variant={activeTab === "chat" ? "default" : "ghost"}
-                size="sm"
-                onClick={() => setActiveTab("chat")}
-              >
-                <MessageSquare className="h-4 w-4" />
-                Chat
-              </Button>
-              <Button
-                variant={activeTab === "browsers" ? "default" : "ghost"}
-                size="sm"
-                onClick={() => setActiveTab("browsers")}
-              >
-                <Wifi className="h-4 w-4" />
-                Browsers
-                <Badge variant={onlineCount > 0 ? "success" : "secondary"} className="ml-1">
-                  {onlineCount} online
-                </Badge>
-              </Button>
-            </nav>
-          </div>
-          <div className="flex items-center gap-2">
-            <Badge variant={serverHealthy ? "success" : "destructive"}>
-              {serverHealthy === null ? "Checking..." : serverHealthy ? "API Healthy" : "API Down"}
-            </Badge>
-            <Badge variant={wsConnected ? "success" : "secondary"}>
-              {wsConnected ? "Live" : "Reconnecting..."}
-            </Badge>
-            <Button variant="outline" size="sm" onClick={handleLogout}>
-              <LogOut className="h-4 w-4" />
-              Sign out
+    <div className="flex min-h-screen flex-col bg-background">
+      {/* Minimal top bar */}
+      <header className="sticky top-0 z-20 flex items-center justify-between px-4 py-3 backdrop-blur-sm bg-background/80">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setHistoryOpen(true)}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <History className="h-4 w-4" />
+            <span className="hidden sm:inline">History</span>
+          </Button>
+          {!isLanding && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleNewChat}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+              <span className="hidden sm:inline">New</span>
             </Button>
-          </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBrowsersOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted/60"
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                onlineBrowsers.length > 0 ? "bg-emerald-500" : "bg-muted-foreground/40"
+              }`}
+            />
+            <span>
+              {onlineBrowsers.length > 0
+                ? `${onlineBrowsers.length} ${onlineBrowsers.length === 1 ? "browser" : "browsers"} online`
+                : "Pair browser"}
+            </span>
+          </button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleLogout}
+            title="Sign out"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <LogOut className="h-4 w-4" />
+          </Button>
         </div>
       </header>
 
       {error && (
-        <div className="mx-auto mt-3 w-full max-w-6xl px-4">
-          <div className="rounded-md bg-destructive/10 px-4 py-2.5 text-sm text-destructive" role="alert">
-            {error}
+        <div className="mx-auto w-full max-w-2xl px-4 pb-2">
+          <div
+            className="flex items-center justify-between rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs text-destructive"
+            role="alert"
+          >
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)}>
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       )}
 
-      {activeTab === "chat" ? (
-        <main className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 p-4 md:grid-cols-[240px_1fr]">
-          {/* Sidebar */}
-          <aside className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3">
-            <Button className="w-full" size="sm" onClick={handleCreateChat}>
-              <Plus className="h-4 w-4" />
+      {/* Plain centered landing OR clean conversation */}
+      {isLanding ? (
+        <main className="flex flex-1 flex-col items-center justify-center px-4 pb-20">
+          <h1 className="mb-6 text-center text-2xl font-semibold tracking-tight text-foreground">
+            What would you like to do?
+          </h1>
+          {renderPromptBox(true)}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+            <span>{wsConnected ? "Connected" : "Reconnecting…"}</span>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => setBrowsersOpen(true)}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              Manage paired browsers
+            </button>
+          </div>
+        </main>
+      ) : (
+        <main className="flex flex-1 flex-col items-center">
+          <div className="w-full max-w-3xl flex-1 space-y-6 px-4 pt-4 pb-8">
+            {messages.map((msg) => {
+              const attachedSteps = msg.role === "assistant" ? (stepsByAssistantMsg.get(msg.id) ?? []) : [];
+              return (
+                <div key={msg.id} className="space-y-2">
+                  {msg.role === "user" ? (
+                    <div className="flex justify-end">
+                      <div className="max-w-[82%] rounded-2xl bg-primary px-4 py-2.5 text-sm text-primary-foreground">
+                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {attachedSteps.length > 0 && <ToolCallGroup steps={attachedSteps} />}
+                      <div className="px-1">
+                        <Markdown content={msg.content} />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {orphanSteps.length > 0 && <ToolCallGroup steps={orphanSteps} />}
+
+            {activeRunSteps.length > 0 && (
+              <ToolCallGroup steps={activeRunSteps} isRunning={sending} defaultExpanded />
+            )}
+
+            {sending && activeRunSteps.length === 0 && (
+              <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                <span>Thinking…</span>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          <div className="sticky bottom-0 flex w-full justify-center bg-gradient-to-t from-background via-background/95 to-transparent px-4 pt-4 pb-5">
+            {renderPromptBox(false)}
+          </div>
+        </main>
+      )}
+
+      {/* Slide-over Chat History Drawer */}
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-40 flex bg-black/30 backdrop-blur-[1px]"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <aside
+            className="flex h-full w-72 flex-col border-r border-border bg-card p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-sm font-semibold">Chats</span>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="rounded-md p-1 text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <Button size="sm" className="mb-3 w-full" onClick={handleNewChat}>
+              <MessageSquarePlus className="h-4 w-4" />
               New Chat
             </Button>
-
-            <div className="flex flex-1 flex-col gap-1 overflow-y-auto">
+            <div className="flex-1 space-y-1 overflow-y-auto">
               {chats.length === 0 ? (
-                <p className="px-2 py-4 text-center text-xs text-muted-foreground">
-                  No chats yet. Send a message to start!
-                </p>
+                <p className="py-8 text-center text-xs text-muted-foreground">No saved chats yet.</p>
               ) : (
                 chats.map((chat) => (
                   <div
                     key={chat.id}
-                    className={`group flex items-center justify-between gap-1 rounded-md px-2.5 py-2 text-sm transition-colors ${
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 text-sm transition-colors ${
                       chat.id === activeChatId
                         ? "bg-primary/10 font-medium text-primary"
                         : "hover:bg-muted/60"
@@ -551,314 +728,166 @@ export default function HomePage() {
               )}
             </div>
           </aside>
+        </div>
+      )}
 
-          {/* Chat Area */}
-          <section className="flex h-[calc(100vh-120px)] flex-col rounded-lg border border-border bg-card">
-            {/* Target browser bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-              <div className="flex items-center gap-2 text-sm">
-                <span className="text-muted-foreground">Target browser:</span>
-                <select
-                  className="rounded-md border border-border bg-background px-2.5 py-1 text-sm"
-                  value={selectedBrowserId ?? ""}
-                  onChange={(e) => setSelectedBrowserId(e.target.value || null)}
-                >
-                  <option value="">No browser (chat only)</option>
-                  {activeBrowsers.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.online ? "Online" : "Offline"})
-                    </option>
-                  ))}
-                </select>
-                {selectedBrowser && (
-                  <Badge variant={selectedBrowser.online ? "success" : "secondary"}>
-                    {selectedBrowser.online ? "Connected" : "Offline"}
-                  </Badge>
-                )}
+      {/* Browsers & Pairing Modal */}
+      {browsersOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          onClick={() => setBrowsersOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-border px-5 py-4">
+              <div className="flex items-center gap-2">
+                <MonitorSmartphone className="h-4 w-4 text-primary" />
+                <h2 className="text-sm font-semibold">Paired Chrome Browsers</h2>
               </div>
-              {runProgress && (
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                  Step {runProgress.step} / {runProgress.maxSteps}
-                </div>
-              )}
-            </div>
-
-            {/* Messages + Tool Steps */}
-            <div className="flex-1 space-y-4 overflow-y-auto p-4">
-              {messages.length === 0 && steps.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                  <Bot className="h-10 w-10 text-primary/70" />
-                  <h2 className="text-base font-semibold">Ready to control your browser</h2>
-                  <p className="max-w-md text-sm text-muted-foreground">
-                    Ask me to list your open tabs, open a website, read the current page, click buttons, or fill forms.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-                    >
-                      {msg.role === "assistant" && (
-                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                          <Bot className="h-4 w-4" />
-                        </div>
-                      )}
-                      <div
-                        className={`max-w-[80%] rounded-lg px-3.5 py-2.5 ${
-                          msg.role === "user"
-                            ? "bg-primary text-primary-foreground"
-                            : "border border-border bg-muted/30"
-                        }`}
-                      >
-                        {msg.role === "assistant" ? (
-                          <Markdown content={msg.content} />
-                        ) : (
-                          <p className="whitespace-pre-wrap text-sm">{msg.content}</p>
-                        )}
-                      </div>
-                      {msg.role === "user" && (
-                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                          <User className="h-4 w-4" />
-                        </div>
-                      )}
-                    </div>
-                  ))}
-
-                  {steps.length > 0 && (
-                    <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
-                      <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                        <Wrench className="h-3.5 w-3.5" />
-                        Browser Actions ({steps.length})
-                      </p>
-                      <div className="space-y-1.5">
-                        {steps.slice(-8).map((step) => (
-                          <div
-                            key={step.id}
-                            className="rounded-md border border-border/70 bg-background px-3 py-2 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                {step.status === "started" ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                                ) : step.status === "failed" || step.error ? (
-                                  <XCircle className="h-3.5 w-3.5 text-destructive" />
-                                ) : (
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                                )}
-                                <span className="font-mono font-medium">{step.toolName}</span>
-                                {Object.keys(step.args).length > 0 && (
-                                  <span className="truncate font-mono text-muted-foreground">
-                                    {JSON.stringify(step.args)}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            {step.error && (
-                              <p className="mt-1 text-destructive">{step.error}</p>
-                            )}
-                            {step.screenshotDataUrl && (
-                              <img
-                                src={step.screenshotDataUrl}
-                                alt="Browser screenshot"
-                                className="mt-2 max-h-64 rounded border border-border object-contain"
-                              />
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {sending && (
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                      <span>Agent is thinking...</span>
-                    </div>
-                  )}
-                </>
-              )}
-              <div ref={messagesEndRef} />
-            </div>
-
-            {/* Composer */}
-            <form onSubmit={handleSendMessage} className="border-t border-border p-3">
-              <div className="flex gap-2">
-                <Input
-                  placeholder={
-                    selectedBrowser?.online
-                      ? `Tell ${selectedBrowser.name} what to do...`
-                      : "Ask the AI anything (or pair a browser to control Chrome)..."
-                  }
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  disabled={sending}
-                />
-                <Button type="submit" disabled={sending || !draft.trim()}>
-                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  Send
+              <div className="flex items-center gap-1">
+                <Button variant="ghost" size="sm" onClick={loadBrowsers} disabled={loadingBrowsers}>
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingBrowsers ? "animate-spin" : ""}`} />
                 </Button>
+                <button
+                  type="button"
+                  onClick={() => setBrowsersOpen(false)}
+                  className="rounded-md p-1 text-muted-foreground hover:bg-muted"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            </form>
-          </section>
-        </main>
-      ) : (
-        <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 md:p-6">
-          <Card>
-            <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
-              <div>
-                <CardTitle className="flex items-center gap-2">
-                  <KeyRound className="h-5 w-5 text-primary" />
-                  Pair a Chrome Browser
-                </CardTitle>
-                <CardDescription className="mt-1">
-                  Generate a one-time pairing code and paste it into the Personal Browser Agent Chrome extension.
-                </CardDescription>
-              </div>
-              <Button onClick={handleGeneratePairCode} disabled={generatingCode}>
-                {generatingCode ? "Generating..." : "Generate Pairing Code"}
-              </Button>
-            </CardHeader>
-            {pairCode && (
-              <CardContent>
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 p-4">
-                  <div>
-                    <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      One-time Pairing Code
-                    </p>
-                    <p className="mt-1 font-mono text-2xl font-bold tracking-widest">{pairCode.code}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Expires at {new Date(pairCode.expiresAt).toLocaleTimeString()}
-                    </p>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto p-5">
+              <div className="rounded-xl border border-border bg-muted/30 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <KeyRound className="h-4 w-4 text-primary" />
+                    <span>Add another Chrome browser</span>
                   </div>
-                  <Button variant="outline" size="sm" onClick={handleCopyCode}>
-                    {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    {copiedCode ? "Copied" : "Copy code"}
+                  <Button size="sm" onClick={handleGeneratePairCode} disabled={generatingCode}>
+                    {generatingCode ? "Generating..." : "Generate Code"}
                   </Button>
                 </div>
-              </CardContent>
-            )}
-          </Card>
 
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-4 space-y-0">
-              <div>
-                <CardTitle>Paired Browsers</CardTitle>
-                <CardDescription className="mt-1">
-                  Live connection status of your Chrome extensions.
-                </CardDescription>
+                {pairCode && (
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2.5">
+                    <div>
+                      <p className="font-mono text-lg font-bold tracking-widest">{pairCode.code}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Expires at {new Date(pairCode.expiresAt).toLocaleTimeString()}
+                      </p>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={handleCopyCode}>
+                      {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedCode ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                )}
               </div>
-              <Button variant="outline" size="sm" onClick={loadBrowsers} disabled={loadingBrowsers}>
-                <RefreshCw className={`h-4 w-4 ${loadingBrowsers ? "animate-spin" : ""}`} />
-                Refresh
-              </Button>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              {activeBrowsers.length === 0 ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  No paired browsers yet. Generate a pairing code above and enter it in your Chrome extension.
-                </p>
-              ) : (
-                activeBrowsers.map((browser) => (
-                  <div
-                    key={browser.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3.5"
-                  >
-                    <div className="flex items-center gap-3">
-                      {browser.online ? (
-                        <Wifi className="h-4 w-4 text-emerald-600" />
-                      ) : (
-                        <WifiOff className="h-4 w-4 text-muted-foreground" />
-                      )}
-                      <div>
-                        {editingId === browser.id ? (
-                          <form
-                            className="flex items-center gap-2"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void handleRename(browser.id);
-                            }}
-                          >
-                            <Input
-                              value={editingName}
-                              onChange={(e) => setEditingName(e.target.value)}
-                              className="h-8 w-52"
-                              autoFocus
-                            />
-                            <Button type="submit" size="sm">
-                              Save
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setEditingId(null);
-                                setEditingName("");
+
+              <div className="space-y-2">
+                {activeBrowsers.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    No paired browsers yet. Generate a code above and paste it in the Chrome extension popup.
+                  </p>
+                ) : (
+                  activeBrowsers.map((browser) => (
+                    <div
+                      key={browser.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        {browser.online ? (
+                          <Wifi className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <WifiOff className="h-4 w-4 text-muted-foreground" />
+                        )}
+                        <div>
+                          {editingId === browser.id ? (
+                            <form
+                              className="flex items-center gap-1.5"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleRename(browser.id);
                               }}
                             >
-                              Cancel
-                            </Button>
-                          </form>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium">{browser.name}</span>
-                            <Badge variant={browser.online ? "success" : "secondary"}>
-                              {browser.online ? "Online" : "Offline"}
-                            </Badge>
-                          </div>
-                        )}
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          Last seen: {browser.online ? "Active now" : formatRelativeTime(browser.lastSeenAt)} · Paired{" "}
-                          {new Date(browser.pairedAt).toLocaleDateString()}
-                        </p>
+                              <Input
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                className="h-7 w-40 text-xs"
+                                autoFocus
+                              />
+                              <Button type="submit" size="sm" className="h-7 px-2 text-xs">
+                                Save
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 px-2 text-xs"
+                                onClick={() => setEditingId(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </form>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium">{browser.name}</span>
+                              <Badge variant={browser.online ? "success" : "secondary"}>
+                                {browser.online ? "Online" : "Offline"}
+                              </Badge>
+                            </div>
+                          )}
+                          <p className="text-[11px] text-muted-foreground">
+                            {browser.online ? "Active now" : `Last seen ${formatRelativeTime(browser.lastSeenAt)}`}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditingId(browser.id);
+                            setEditingName(browser.name);
+                          }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={() => handleRevoke(browser.id)}>
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setEditingId(browser.id);
-                          setEditingName(browser.name);
-                        }}
-                      >
-                        <Pencil className="h-4 w-4" />
-                        Rename
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => handleRevoke(browser.id)}>
-                        <Trash2 className="h-4 w-4" />
-                        Revoke
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
 
               {revokedBrowsers.length > 0 && (
-                <div className="mt-3 border-t border-border pt-3">
-                  <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Revoked Browsers
+                <div className="border-t border-border pt-3">
+                  <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    Revoked
                   </p>
-                  <div className="flex flex-col gap-2">
-                    {revokedBrowsers.map((browser) => (
+                  <div className="space-y-1">
+                    {revokedBrowsers.map((b) => (
                       <div
-                        key={browser.id}
-                        className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm text-muted-foreground"
+                        key={b.id}
+                        className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
                       >
-                        <span>{browser.name}</span>
-                        <Badge variant="secondary">Revoked</Badge>
+                        <span>{b.name}</span>
+                        <span>Revoked</span>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
-            </CardContent>
-          </Card>
-        </main>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

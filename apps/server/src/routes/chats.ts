@@ -23,6 +23,7 @@ const UpdateChatBodySchema = z.object({
 const SendMessageBodySchema = z.object({
   content: z.string().trim().min(1).max(10_000),
   browserId: z.uuid().nullable().optional(),
+  browserMode: z.enum(["single", "all"]).default("single"),
 });
 
 function toChatDto(row: typeof schema.chats.$inferSelect): ChatDto {
@@ -240,6 +241,7 @@ export function registerChatRoutes(
       const { assistantMessage, steps } = await runAgentTurn({
         chatId: chat.id,
         browserId: effectiveBrowserId,
+        browserMode: parsed.data.browserMode,
         config,
         db,
         hub,

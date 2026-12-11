@@ -86,15 +86,68 @@ function closeSocket() {
   }
 }
 
-async function resolveTargetTabId(tabId?: unknown): Promise<number> {
+async function resolveTargetTab(tabId?: unknown) {
   if (typeof tabId === "number" && Number.isInteger(tabId) && tabId > 0) {
-    return tabId;
+    const tab = await browser.tabs.get(tabId);
+    if (tab?.id) return tab;
   }
   const [active] = await browser.tabs.query({ active: true, currentWindow: true });
-  if (active?.id) return active.id;
+  if (active?.id) return active;
+  const [anyActive] = await browser.tabs.query({ active: true });
+  if (anyActive?.id) return anyActive;
   const [anyTab] = await browser.tabs.query({});
-  if (anyTab?.id) return anyTab.id;
+  if (anyTab?.id) return anyTab;
   throw new Error("No open browser tab found.");
+}
+
+function assertScriptableUrl(url: string | undefined): void {
+  if (!url) return;
+  const lower = url.toLowerCase();
+  if (
+    lower.startsWith("chrome://") ||
+    lower.startsWith("edge://") ||
+    lower.startsWith("about:") ||
+    lower.startsWith("chrome-extension://") ||
+    lower.startsWith("https://chromewebstore.google.com") ||
+    lower.startsWith("https://chrome.google.com/webstore")
+  ) {
+    throw new Error(
+      `Cannot read or interact with restricted browser page (${url}). Use open_tab, navigate, or switch_tab to go to a regular http(s) webpage first.`,
+    );
+  }
+}
+
+function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+async function waitForTabComplete(tabId: number, timeoutMs = 10_000): Promise<void> {
+  try {
+    const current = await browser.tabs.get(tabId);
+    if (current.status === "complete") return;
+  } catch {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      browser.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    };
+    const onUpdated = (updatedTabId: number, changeInfo: { status?: string }) => {
+      if (updatedTabId === tabId && changeInfo.status === "complete") {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    browser.tabs.onUpdated.addListener(onUpdated);
+  });
 }
 
 async function handleToolCall(
@@ -115,18 +168,24 @@ async function handleToolCall(
             url: t.url,
             active: t.active,
             windowId: t.windowId,
+            status: t.status,
           })),
         });
         return;
       }
       case "open_tab": {
-        const url = typeof msg.args.url === "string" ? msg.args.url : undefined;
-        const tab = await browser.tabs.create({ url });
+        const rawUrl = typeof msg.args.url === "string" && msg.args.url.trim() ? msg.args.url : undefined;
+        const url = rawUrl ? normalizeUrl(rawUrl) : undefined;
+        const tab = await browser.tabs.create({ url, active: true });
+        if (tab.id && url) {
+          await waitForTabComplete(tab.id, 10_000);
+        }
+        const finalTab = tab.id ? await browser.tabs.get(tab.id).catch(() => tab) : tab;
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
           ok: true,
-          data: { tabId: tab.id, url: tab.url },
+          data: { tabId: finalTab.id, url: finalTab.url, title: finalTab.title },
         });
         return;
       }
@@ -136,7 +195,12 @@ async function handleToolCall(
         if (tab?.windowId) {
           await browser.windows.update(tab.windowId, { focused: true });
         }
-        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { tabId } });
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: true,
+          data: { tabId: tab?.id ?? tabId, url: tab?.url, title: tab?.title },
+        });
         return;
       }
       case "close_tab": {
@@ -146,7 +210,7 @@ async function handleToolCall(
         return;
       }
       case "navigate": {
-        const url = String(msg.args.url ?? "");
+        const url = normalizeUrl(String(msg.args.url ?? ""));
         const tabId = typeof msg.args.tabId === "number" ? msg.args.tabId : undefined;
         let targetTabId = tabId;
         if (!targetTabId) {
@@ -154,55 +218,92 @@ async function handleToolCall(
           targetTabId = active?.id;
         }
         if (targetTabId) {
-          const updated = await browser.tabs.update(targetTabId, { url });
+          await browser.tabs.update(targetTabId, { url, active: true });
+          await waitForTabComplete(targetTabId, 10_000);
+          const finalTab = await browser.tabs.get(targetTabId).catch(() => null);
           sendMsg(ws, {
             type: "tool_result",
             requestId: msg.requestId,
             ok: true,
-            data: { tabId: updated?.id, url },
+            data: { tabId: targetTabId, url: finalTab?.url ?? url, title: finalTab?.title ?? "" },
           });
         } else {
-          const created = await browser.tabs.create({ url });
+          const created = await browser.tabs.create({ url, active: true });
+          if (created.id) await waitForTabComplete(created.id, 10_000);
+          const finalTab = created.id ? await browser.tabs.get(created.id).catch(() => created) : created;
           sendMsg(ws, {
             type: "tool_result",
             requestId: msg.requestId,
             ok: true,
-            data: { tabId: created.id, url },
+            data: { tabId: finalTab.id, url: finalTab.url ?? url, title: finalTab.title ?? "" },
           });
         }
         return;
       }
       case "screenshot": {
-        const dataUrl = await browser.tabs.captureVisibleTab({ format: "png" });
+        const tab = await resolveTargetTab(msg.args.tabId);
+        if (tab.id && !tab.active) {
+          await browser.tabs.update(tab.id, { active: true });
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        if (tab.windowId) {
+          await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
+        const dataUrl = tab.windowId
+          ? await browser.tabs.captureVisibleTab(tab.windowId, { format: "png" })
+          : await browser.tabs.captureVisibleTab({ format: "png" });
         const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, "");
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
           ok: true,
+          data: { tabId: tab.id, url: tab.url, title: tab.title },
           screenshotBase64: base64,
         });
         return;
       }
       case "read_page": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
-        const [execRes] = await browser.scripting.executeScript({
-          target: { tabId: targetTabId },
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
+        const includeIframes = msg.args.includeIframes !== false;
+
+        const results = await browser.scripting.executeScript({
+          target: { tabId: targetTabId, allFrames: includeIframes },
           func: () => {
             const interactiveSelector =
-              'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]';
-            const nodes = Array.from(document.querySelectorAll<HTMLElement>(interactiveSelector));
+              'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="menuitem"], [role="tab"], [contenteditable="true"], [onclick]';
+
+            const collected: HTMLElement[] = [];
+            const visitRoot = (root: Document | ShadowRoot) => {
+              for (const el of Array.from(root.querySelectorAll<HTMLElement>(interactiveSelector))) {
+                collected.push(el);
+              }
+              for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+                if (host.shadowRoot) {
+                  visitRoot(host.shadowRoot);
+                }
+              }
+            };
+            visitRoot(document);
+
+            const isTop = window === window.top;
+            const prefix = isTop ? "e" : `f${Math.abs(window.location.href.length % 99)}e`;
             const elements: Array<Record<string, unknown>> = [];
+            const seen = new Set<HTMLElement>();
             let idx = 0;
 
-            for (const el of nodes) {
+            for (const el of collected) {
+              if (seen.has(el)) continue;
+              seen.add(el);
               const rect = el.getBoundingClientRect();
               if (rect.width <= 0 || rect.height <= 0) continue;
               const style = window.getComputedStyle(el);
-              if (style.visibility === "hidden" || style.display === "none") continue;
+              if (style.visibility === "hidden" || style.display === "none" || style.opacity === "0") continue;
 
               idx += 1;
-              if (idx > 120) break;
-              const ref = `e${idx}`;
+              if (idx > (isTop ? 120 : 30)) break;
+              const ref = `${prefix}${idx}`;
               el.setAttribute("data-pba-ref", ref);
 
               const inputEl = el as HTMLInputElement;
@@ -215,18 +316,30 @@ async function handleToolCall(
                 tag,
                 role: el.getAttribute("role") || undefined,
                 type,
-                text: (el.innerText || el.textContent || "").trim().slice(0, 120),
-                label: el.getAttribute("aria-label") || undefined,
+                text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 120),
+                label: el.getAttribute("aria-label") || el.getAttribute("title") || undefined,
                 placeholder: inputEl.placeholder || undefined,
                 value: isSensitive ? undefined : (inputEl.value ? String(inputEl.value).slice(0, 120) : undefined),
                 href: (el as HTMLAnchorElement).href || undefined,
                 disabled: Boolean((el as HTMLButtonElement).disabled),
                 isSensitive,
+                rect: {
+                  x: Math.round(rect.x),
+                  y: Math.round(rect.y),
+                  width: Math.round(rect.width),
+                  height: Math.round(rect.height),
+                },
               });
             }
 
-            const textContent = (document.body?.innerText || "").replace(/\s+\n/g, "\n").trim().slice(0, 8000);
+            const textContent = (document.body?.innerText || "")
+              .replace(/\s+\n/g, "\n")
+              .replace(/\n{3,}/g, "\n\n")
+              .trim()
+              .slice(0, isTop ? 8000 : 1500);
+
             return {
+              isTop,
               url: window.location.href,
               title: document.title,
               textContent,
@@ -234,55 +347,121 @@ async function handleToolCall(
             };
           },
         });
+
+        const frames = results
+          .map((r) => r.result as { isTop: boolean; url: string; title: string; textContent: string; elements: Array<Record<string, unknown>> } | undefined)
+          .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+        const topFrame = frames.find((f) => f.isTop) ?? frames[0];
+        const mergedText = frames
+          .map((f) => (f.isTop ? f.textContent : f.textContent ? `\n[iframe ${f.url}]\n${f.textContent}` : ""))
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 10_000);
+        const mergedElements = frames.flatMap((f) => f.elements).slice(0, 150);
+
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
           ok: true,
-          data: { tabId: targetTabId, ...(execRes?.result as Record<string, unknown>) },
+          data: {
+            tabId: targetTabId,
+            url: topFrame?.url ?? tab.url ?? "",
+            title: topFrame?.title ?? tab.title ?? "",
+            textContent: mergedText,
+            elements: mergedElements,
+          },
         });
         return;
       }
       case "click": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
         const ref = String(msg.args.ref ?? "");
+        const button = msg.args.button === "right" ? "right" : "left";
         const doubleClick = Boolean(msg.args.doubleClick);
-        const [execRes] = await browser.scripting.executeScript({
-          target: { tabId: targetTabId },
-          args: [ref, doubleClick],
-          func: (elRef: string, dbl: boolean) => {
-            const el = document.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
-            if (!el) return { ok: false, error: `Element "${elRef}" not found. Call read_page first.` };
+
+        const results = await browser.scripting.executeScript({
+          target: { tabId: targetTabId, allFrames: true },
+          args: [ref, button, doubleClick],
+          func: (elRef: string, btn: string, dbl: boolean) => {
+            const findInRoot = (root: Document | ShadowRoot): HTMLElement | null => {
+              const direct = root.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+              if (direct) return direct;
+              for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+                if (host.shadowRoot) {
+                  const nested = findInRoot(host.shadowRoot);
+                  if (nested) return nested;
+                }
+              }
+              return null;
+            };
+            const el = findInRoot(document);
+            if (!el) return null;
             el.scrollIntoView({ behavior: "instant", block: "center" });
             el.focus();
-            el.click();
-            if (dbl) {
-              el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+            const rect = el.getBoundingClientRect();
+            const opts: MouseEventInit = {
+              bubbles: true,
+              cancelable: true,
+              view: window,
+              clientX: rect.left + rect.width / 2,
+              clientY: rect.top + rect.height / 2,
+              button: btn === "right" ? 2 : 0,
+            };
+            el.dispatchEvent(new PointerEvent("pointerdown", opts));
+            el.dispatchEvent(new MouseEvent("mousedown", opts));
+            el.dispatchEvent(new PointerEvent("pointerup", opts));
+            el.dispatchEvent(new MouseEvent("mouseup", opts));
+            if (btn === "right") {
+              el.dispatchEvent(new MouseEvent("contextmenu", opts));
+            } else {
+              el.click();
+              if (dbl) {
+                el.dispatchEvent(new MouseEvent("dblclick", opts));
+              }
             }
-            return { ok: true, ref: elRef, tag: el.tagName.toLowerCase() };
+            return { ok: true, ref: elRef, tag: el.tagName.toLowerCase(), text: (el.innerText || "").trim().slice(0, 60) };
           },
         });
-        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+
+        const match = results.map((r) => r.result).find(Boolean) as { ok: boolean } | undefined;
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
-          ok: Boolean(res?.ok),
-          data: res,
-          error: res?.error,
+          ok: Boolean(match?.ok),
+          data: match,
+          error: match ? undefined : `Element "${ref}" not found on page. Call read_page first to refresh refs.`,
         });
         return;
       }
       case "type_text": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
         const ref = String(msg.args.ref ?? "");
         const text = String(msg.args.text ?? "");
         const clearFirst = msg.args.clearFirst !== false;
         const submit = Boolean(msg.args.submit);
-        const [execRes] = await browser.scripting.executeScript({
-          target: { tabId: targetTabId },
+
+        const results = await browser.scripting.executeScript({
+          target: { tabId: targetTabId, allFrames: true },
           args: [ref, text, clearFirst, submit],
           func: (elRef: string, value: string, clear: boolean, shouldSubmit: boolean) => {
-            const el = document.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
-            if (!el) return { ok: false, error: `Element "${elRef}" not found. Call read_page first.` };
+            const findInRoot = (root: Document | ShadowRoot): HTMLElement | null => {
+              const direct = root.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+              if (direct) return direct;
+              for (const host of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+                if (host.shadowRoot) {
+                  const nested = findInRoot(host.shadowRoot);
+                  if (nested) return nested;
+                }
+              }
+              return null;
+            };
+            const el = findInRoot(document);
+            if (!el) return null;
             el.scrollIntoView({ behavior: "instant", block: "center" });
             el.focus();
 
@@ -305,79 +484,124 @@ async function handleToolCall(
             }
 
             if (shouldSubmit) {
-              el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
-              el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
               const form = el.closest("form");
-              if (form) form.requestSubmit();
+              if (form) {
+                try {
+                  form.requestSubmit();
+                } catch {
+                  form.submit();
+                }
+              }
             }
 
-            return { ok: true, ref: elRef };
+            return { ok: true, ref: elRef, submitted: shouldSubmit };
           },
         });
-        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+
+        const match = results.map((r) => r.result).find(Boolean) as { ok: boolean; error?: string } | undefined;
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
-          ok: Boolean(res?.ok),
-          data: res,
-          error: res?.error,
+          ok: Boolean(match?.ok),
+          data: match,
+          error: match?.error ?? (match ? undefined : `Element "${ref}" not found. Call read_page first.`),
         });
         return;
       }
       case "press_key": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
         const key = String(msg.args.key ?? "Enter");
+        const modifiers = Array.isArray(msg.args.modifiers) ? (msg.args.modifiers as string[]) : [];
         await browser.scripting.executeScript({
           target: { tabId: targetTabId },
-          args: [key],
-          func: (k: string) => {
-            const target = document.activeElement || document.body;
-            target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
-            target.dispatchEvent(new KeyboardEvent("keyup", { key: k, bubbles: true }));
+          args: [key, modifiers],
+          func: (k: string, mods: string[]) => {
+            const target = (document.activeElement as HTMLElement | null) || document.body;
+            const opts: KeyboardEventInit = {
+              key: k,
+              bubbles: true,
+              cancelable: true,
+              altKey: mods.includes("Alt"),
+              ctrlKey: mods.includes("Control"),
+              metaKey: mods.includes("Meta"),
+              shiftKey: mods.includes("Shift"),
+            };
+            target.dispatchEvent(new KeyboardEvent("keydown", opts));
+            target.dispatchEvent(new KeyboardEvent("keypress", opts));
+            target.dispatchEvent(new KeyboardEvent("keyup", opts));
+            if (k === "Enter") {
+              const form = target.closest?.("form");
+              if (form) {
+                try {
+                  form.requestSubmit();
+                } catch {
+                  // ignore
+                }
+              }
+            }
           },
         });
-        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { key } });
+        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { key, modifiers } });
         return;
       }
       case "select_option": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
         const ref = String(msg.args.ref ?? "");
         const value = String(msg.args.value ?? "");
-        const [execRes] = await browser.scripting.executeScript({
-          target: { tabId: targetTabId },
+        const results = await browser.scripting.executeScript({
+          target: { tabId: targetTabId, allFrames: true },
           args: [ref, value],
           func: (elRef: string, val: string) => {
             const el = document.querySelector<HTMLSelectElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
-            if (!el || el.tagName.toLowerCase() !== "select") {
-              return { ok: false, error: `Select element "${elRef}" not found.` };
-            }
-            const opt = Array.from(el.options).find((o) => o.value === val || o.text.trim() === val);
+            if (!el || el.tagName.toLowerCase() !== "select") return null;
+            const lower = val.toLowerCase();
+            const opt =
+              Array.from(el.options).find((o) => o.value === val || o.text.trim() === val) ??
+              Array.from(el.options).find((o) => o.value.toLowerCase() === lower || o.text.trim().toLowerCase() === lower);
             if (!opt) return { ok: false, error: `Option "${val}" not found.` };
             el.value = opt.value;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
             el.dispatchEvent(new Event("change", { bubbles: true }));
-            return { ok: true, value: opt.value };
+            return { ok: true, value: opt.value, label: opt.text.trim() };
           },
         });
-        const res = execRes?.result as { ok: boolean; error?: string } | undefined;
+        const match = results.map((r) => r.result).find(Boolean) as { ok: boolean; error?: string } | undefined;
         sendMsg(ws, {
           type: "tool_result",
           requestId: msg.requestId,
-          ok: Boolean(res?.ok),
-          data: res,
-          error: res?.error,
+          ok: Boolean(match?.ok),
+          data: match,
+          error: match?.error ?? (match ? undefined : `Select element "${ref}" not found.`),
         });
         return;
       }
       case "scroll": {
-        const targetTabId = await resolveTargetTabId(msg.args.tabId);
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
         const direction = String(msg.args.direction ?? "down");
         const amount = Number(msg.args.amount ?? 500);
+        const ref = typeof msg.args.ref === "string" && msg.args.ref.trim() ? msg.args.ref.trim() : null;
         await browser.scripting.executeScript({
           target: { tabId: targetTabId },
-          args: [direction, amount],
-          func: (dir: string, px: number) => {
+          args: [direction, amount, ref],
+          func: (dir: string, px: number, elRef: string | null) => {
             const dx = dir === "left" ? -px : dir === "right" ? px : 0;
             const dy = dir === "up" ? -px : dir === "down" ? px : 0;
+            if (elRef) {
+              const el = document.querySelector<HTMLElement>(`[data-pba-ref="${CSS.escape(elRef)}"]`);
+              if (el) {
+                el.scrollBy({ left: dx, top: dy, behavior: "smooth" });
+                return;
+              }
+            }
             window.scrollBy({ left: dx, top: dy, behavior: "smooth" });
           },
         });
@@ -385,14 +609,42 @@ async function handleToolCall(
           type: "tool_result",
           requestId: msg.requestId,
           ok: true,
-          data: { direction, amount },
+          data: { direction, amount, ref },
         });
         return;
       }
       case "wait_for": {
-        const ms = Math.min(Math.max(Number(msg.args.ms ?? 1500), 100), 10_000);
-        await new Promise((resolve) => setTimeout(resolve, ms));
-        sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { waitedMs: ms } });
+        const text = typeof msg.args.text === "string" && msg.args.text.trim() ? msg.args.text.trim() : null;
+        const maxMs = Math.min(Math.max(Number(msg.args.ms ?? (text ? 10_000 : 1500)), 100), 30_000);
+        if (!text) {
+          await new Promise((resolve) => setTimeout(resolve, maxMs));
+          sendMsg(ws, { type: "tool_result", requestId: msg.requestId, ok: true, data: { waitedMs: maxMs } });
+          return;
+        }
+        const tab = await resolveTargetTab(msg.args.tabId);
+        assertScriptableUrl(tab.url);
+        const targetTabId = tab.id!;
+        const startedAt = Date.now();
+        let found = false;
+        while (Date.now() - startedAt < maxMs) {
+          const [res] = await browser.scripting.executeScript({
+            target: { tabId: targetTabId },
+            args: [text],
+            func: (needle: string) => (document.body?.innerText || "").toLowerCase().includes(needle.toLowerCase()),
+          });
+          if (res?.result) {
+            found = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        sendMsg(ws, {
+          type: "tool_result",
+          requestId: msg.requestId,
+          ok: found,
+          data: { text, found, elapsedMs: Date.now() - startedAt },
+          error: found ? undefined : `Timed out waiting for text "${text}" after ${maxMs}ms.`,
+        });
         return;
       }
       default: {

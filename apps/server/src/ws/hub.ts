@@ -85,6 +85,16 @@ export class WsHub {
     return Boolean(entry && entry.ws.readyState === WebSocket.OPEN);
   }
 
+  getOnlineBrowsers(): Array<{ id: string; name: string }> {
+    const list: Array<{ id: string; name: string }> = [];
+    for (const [id, entry] of this.extensions.entries()) {
+      if (entry.ws.readyState === WebSocket.OPEN) {
+        list.push({ id, name: entry.name });
+      }
+    }
+    return list;
+  }
+
   callBrowserTool(
     browserId: string,
     tool: BrowserToolName,

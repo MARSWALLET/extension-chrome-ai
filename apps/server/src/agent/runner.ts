@@ -33,206 +33,243 @@ interface DeepSeekResponse {
   };
 }
 
-const BROWSER_TOOL_DEFINITIONS = [
-  {
-    type: "function",
-    function: {
-      name: "list_tabs",
-      description: "List all open tabs in the user's Chrome browser (id, title, url, active).",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "open_tab",
-      description: "Open a new Chrome tab, optionally navigating to a URL.",
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string", description: "URL to open (e.g. https://example.com)" },
+function buildToolDefinitions(multiBrowser: boolean) {
+  const browserIdProp = multiBrowser
+    ? {
+        browserId: {
+          type: "string",
+          description:
+            "Target browser ID from the list of online browsers. Omit to use the first online browser.",
         },
-        additionalProperties: false,
+      }
+    : {};
+
+  return [
+    {
+      type: "function",
+      function: {
+        name: "list_tabs",
+        description: "List all open tabs in the Chrome browser (id, title, url, active).",
+        parameters: {
+          type: "object",
+          properties: { ...browserIdProp },
+          additionalProperties: false,
+        },
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "switch_tab",
-      description: "Focus and activate an existing tab by its tabId.",
-      parameters: {
-        type: "object",
-        properties: {
-          tabId: { type: "integer", description: "Chrome tab ID from list_tabs" },
+    {
+      type: "function",
+      function: {
+        name: "open_tab",
+        description: "Open a new Chrome tab, optionally navigating to a URL and waiting for load.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            url: { type: "string", description: "URL to open (e.g. https://example.com)" },
+          },
+          additionalProperties: false,
         },
-        required: ["tabId"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "close_tab",
-      description: "Close an open Chrome tab by its tabId.",
-      parameters: {
-        type: "object",
-        properties: {
-          tabId: { type: "integer", description: "Chrome tab ID to close" },
+    {
+      type: "function",
+      function: {
+        name: "switch_tab",
+        description: "Focus and activate an existing tab by its tabId.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            tabId: { type: "integer", description: "Chrome tab ID from list_tabs" },
+          },
+          required: ["tabId"],
+          additionalProperties: false,
         },
-        required: ["tabId"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "navigate",
-      description: "Navigate the active tab (or specified tabId) to a URL.",
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string", description: "Destination URL" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "close_tab",
+        description: "Close an open Chrome tab by its tabId.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            tabId: { type: "integer", description: "Chrome tab ID to close" },
+          },
+          required: ["tabId"],
+          additionalProperties: false,
         },
-        required: ["url"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "read_page",
-      description:
-        "Read the current page title, URL, visible text, and interactive elements (with ref IDs like e1, e2 for clicking/typing).",
-      parameters: {
-        type: "object",
-        properties: {
-          tabId: { type: "integer", description: "Optional tab ID (defaults to active tab)" },
+    {
+      type: "function",
+      function: {
+        name: "navigate",
+        description: "Navigate the active tab (or specified tabId) to a URL and wait for load.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            url: { type: "string", description: "Destination URL" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["url"],
+          additionalProperties: false,
         },
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "screenshot",
-      description: "Capture a PNG screenshot of the currently visible tab.",
-      parameters: {
-        type: "object",
-        properties: {
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "read_page",
+        description:
+          "Read the page title, URL, visible text, and interactive elements (with ref IDs like e1, e2 for clicking/typing).",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            tabId: { type: "integer", description: "Optional tab ID (defaults to active tab)" },
+            includeIframes: { type: "boolean", description: "Include accessible iframes (default true)" },
+          },
+          additionalProperties: false,
         },
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "click",
-      description: "Click an interactive element on the page using its ref from read_page (e.g. e3).",
-      parameters: {
-        type: "object",
-        properties: {
-          ref: { type: "string", description: "Element ref from read_page (e.g. e1)" },
-          tabId: { type: "integer", description: "Optional tab ID" },
-          doubleClick: { type: "boolean", description: "Whether to double-click" },
+    {
+      type: "function",
+      function: {
+        name: "screenshot",
+        description: "Capture a PNG screenshot of the visible tab.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          additionalProperties: false,
         },
-        required: ["ref"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "type_text",
-      description: "Type text into an input or textarea element using its ref from read_page.",
-      parameters: {
-        type: "object",
-        properties: {
-          ref: { type: "string", description: "Element ref from read_page" },
-          text: { type: "string", description: "Text to type" },
-          clearFirst: { type: "boolean", description: "Clear existing value first (default true)" },
-          submit: { type: "boolean", description: "Press Enter / submit form after typing" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "click",
+        description: "Click an interactive element on the page using its ref from read_page (e.g. e3).",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            ref: { type: "string", description: "Element ref from read_page (e.g. e1)" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+            button: { type: "string", enum: ["left", "right"], description: "Mouse button (default left)" },
+            doubleClick: { type: "boolean", description: "Whether to double-click" },
+          },
+          required: ["ref"],
+          additionalProperties: false,
         },
-        required: ["ref", "text"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "press_key",
-      description: "Send a keyboard key press (e.g. Enter, Escape, Tab, ArrowDown) to the page.",
-      parameters: {
-        type: "object",
-        properties: {
-          key: { type: "string", description: "Key name (e.g. Enter, Escape, Tab)" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "type_text",
+        description: "Type text into an input, textarea, or contenteditable element using its ref from read_page.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            ref: { type: "string", description: "Element ref from read_page" },
+            text: { type: "string", description: "Text to type" },
+            clearFirst: { type: "boolean", description: "Clear existing value first (default true)" },
+            submit: { type: "boolean", description: "Press Enter / submit form after typing" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["ref", "text"],
+          additionalProperties: false,
         },
-        required: ["key"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "select_option",
-      description: "Select an option in a <select> dropdown element by value or label.",
-      parameters: {
-        type: "object",
-        properties: {
-          ref: { type: "string", description: "Element ref from read_page" },
-          value: { type: "string", description: "Option value or visible text" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "press_key",
+        description: "Send a keyboard key press (e.g. Enter, Escape, Tab, ArrowDown) to the page.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            key: { type: "string", description: "Key name (e.g. Enter, Escape, Tab)" },
+            modifiers: {
+              type: "array",
+              items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] },
+              description: "Optional modifier keys",
+            },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["key"],
+          additionalProperties: false,
         },
-        required: ["ref", "value"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "scroll",
-      description: "Scroll the page up, down, left, or right.",
-      parameters: {
-        type: "object",
-        properties: {
-          direction: { type: "string", enum: ["up", "down", "left", "right"] },
-          amount: { type: "integer", description: "Pixels to scroll (default 500)" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "select_option",
+        description: "Select an option in a <select> dropdown element by value or label.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            ref: { type: "string", description: "Element ref from read_page" },
+            value: { type: "string", description: "Option value or visible text" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["ref", "value"],
+          additionalProperties: false,
         },
-        required: ["direction"],
-        additionalProperties: false,
       },
     },
-  },
-  {
-    type: "function",
-    function: {
-      name: "wait_for",
-      description: "Wait a number of milliseconds (up to 10000) for the page to load or settle.",
-      parameters: {
-        type: "object",
-        properties: {
-          ms: { type: "integer", description: "Milliseconds to wait (default 1500)" },
-          tabId: { type: "integer", description: "Optional tab ID" },
+    {
+      type: "function",
+      function: {
+        name: "scroll",
+        description: "Scroll the page (or a specific element by ref) up, down, left, or right.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            direction: { type: "string", enum: ["up", "down", "left", "right"] },
+            amount: { type: "integer", description: "Pixels to scroll (default 500)" },
+            ref: { type: "string", description: "Optional scrollable container ref" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          required: ["direction"],
+          additionalProperties: false,
         },
-        additionalProperties: false,
       },
     },
-  },
-] as const;
+    {
+      type: "function",
+      function: {
+        name: "wait_for",
+        description: "Wait a number of milliseconds, or wait until specific text appears on the page.",
+        parameters: {
+          type: "object",
+          properties: {
+            ...browserIdProp,
+            ms: { type: "integer", description: "Milliseconds to wait or timeout (default 1500, or 10000 when waiting for text)" },
+            text: { type: "string", description: "Optional text to wait for on the page" },
+            tabId: { type: "integer", description: "Optional tab ID" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+  ];
+}
 
 function truncateToolOutput(data: unknown, maxChars = 14_000): string {
   const json = JSON.stringify(data);
@@ -248,11 +285,12 @@ export interface RunAgentResult {
 export async function runAgentTurn(params: {
   chatId: string;
   browserId: string | null;
+  browserMode?: "single" | "all";
   config: ServerConfig;
   db: Database;
   hub: WsHub;
 }): Promise<RunAgentResult> {
-  const { chatId, browserId, config, db, hub } = params;
+  const { chatId, browserId, browserMode = "single", config, db, hub } = params;
 
   if (!config.DEEPSEEK_API_KEY) {
     throw new Error("DEEPSEEK_API_KEY is not configured on the server.");
@@ -264,15 +302,21 @@ export async function runAgentTurn(params: {
     .where(eq(schema.messages.chatId, chatId))
     .orderBy(asc(schema.messages.createdAt));
 
-  const browserOnline = Boolean(browserId && hub.isBrowserOnline(browserId));
+  const onlineBrowsers = hub.getOnlineBrowsers();
+  const isMulti = browserMode === "all";
+  const hasTools = isMulti
+    ? onlineBrowsers.length > 0
+    : Boolean(browserId && hub.isBrowserOnline(browserId));
+
+  const primaryBrowserId = isMulti ? (onlineBrowsers[0]?.id ?? null) : browserId;
 
   let runId: string | null = null;
-  if (browserId) {
+  if (primaryBrowserId) {
     const [run] = await db
       .insert(schema.agentRuns)
       .values({
         chatId,
-        browserId,
+        browserId: primaryBrowserId,
         status: "running",
         maxSteps: config.AGENT_MAX_STEPS,
         currentStep: 0,
@@ -292,18 +336,31 @@ export async function runAgentTurn(params: {
     });
   }
 
-  const systemPrompt = browserOnline
-    ? [
-        "You are Personal Browser Agent, a helpful AI assistant connected directly to the user's live Chrome browser.",
-        "You can inspect tabs, navigate, read pages, click elements, type into forms, scroll, and take screenshots using your tools.",
-        "When interacting with a page, call read_page first to discover element ref IDs (like e1, e2) before clicking or typing.",
-        "Be concise, accurate, and format your final answers in clean Markdown.",
-      ].join("\n")
-    : [
-        "You are Personal Browser Agent, a helpful AI assistant.",
-        "No paired Chrome browser is currently online for this chat, so browser tools are unavailable right now.",
-        "Answer the user's question helpfully in clean Markdown, and if they asked to control their browser, let them know to select an online paired browser.",
-      ].join("\n");
+  let systemPrompt: string;
+  if (isMulti && hasTools) {
+    const browserList = onlineBrowsers.map((b) => `- ${b.name} (browserId: "${b.id}")`).join("\n");
+    systemPrompt = [
+      "You are Personal Browser Agent operating in MULTI-BROWSER mode across all connected Chrome browsers.",
+      "Online browsers available right now:",
+      browserList,
+      "Pass `browserId` to any browser tool to target a specific browser. You can inspect or coordinate work across multiple browsers in parallel.",
+      "Always call `read_page` first to discover element ref IDs (e.g. e1, e2) before clicking or typing.",
+      "Be concise, accurate, and format your final answers in clean Markdown.",
+    ].join("\n");
+  } else if (hasTools) {
+    systemPrompt = [
+      "You are Personal Browser Agent, a helpful AI assistant connected directly to the user's live Chrome browser.",
+      "You can inspect tabs, navigate, read pages, click elements, type into forms, press keys, select dropdowns, scroll, wait for text, and take screenshots.",
+      "When interacting with a page, call `read_page` first to discover element ref IDs (like e1, e2) before clicking or typing.",
+      "Be concise, accurate, and format your final answers in clean Markdown.",
+    ].join("\n");
+  } else {
+    systemPrompt = [
+      "You are Personal Browser Agent, a helpful AI assistant.",
+      "No paired Chrome browser is currently online for this chat, so browser tools are unavailable right now.",
+      "Answer the user's question helpfully in clean Markdown, and if they asked to control their browser, let them know to select an online paired browser.",
+    ].join("\n");
+  }
 
   const conversation: ChatCompletionMessage[] = [
     { role: "system", content: systemPrompt },
@@ -313,6 +370,7 @@ export async function runAgentTurn(params: {
     })),
   ];
 
+  const tools = hasTools ? buildToolDefinitions(isMulti) : undefined;
   const baseUrl = config.DEEPSEEK_BASE_URL.replace(/\/$/, "");
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -331,7 +389,7 @@ export async function runAgentTurn(params: {
         body: JSON.stringify({
           model: config.AI_MODEL,
           messages: conversation,
-          ...(browserOnline ? { tools: BROWSER_TOOL_DEFINITIONS, tool_choice: "auto" } : {}),
+          ...(tools ? { tools, tool_choice: "auto" } : {}),
         }),
       });
 
@@ -370,6 +428,20 @@ export async function runAgentTurn(params: {
           parsedArgs = {};
         }
 
+        const requestedBrowserId =
+          isMulti && typeof parsedArgs.browserId === "string" && parsedArgs.browserId.trim()
+            ? parsedArgs.browserId.trim()
+            : primaryBrowserId;
+
+        const targetBrowserInfo = onlineBrowsers.find((b) => b.id === requestedBrowserId);
+        const toolArgsWithoutBrowser = { ...parsedArgs };
+        delete toolArgsWithoutBrowser.browserId;
+
+        const displayArgs: Record<string, unknown> = {
+          ...toolArgsWithoutBrowser,
+          ...(isMulti && targetBrowserInfo ? { _browser: targetBrowserInfo.name } : {}),
+        };
+
         const stepId = randomUUID();
         if (runId) {
           await db
@@ -393,7 +465,7 @@ export async function runAgentTurn(params: {
             stepId,
             stepIndex,
             toolName: toolNameRaw,
-            args: parsedArgs,
+            args: displayArgs,
             status: "started",
           });
         }
@@ -404,13 +476,13 @@ export async function runAgentTurn(params: {
         let resultError: string | undefined;
         let screenshotDataUrl: string | undefined;
 
-        if (!parsedTool.success || !browserId) {
+        if (!parsedTool.success || !requestedBrowserId) {
           resultError = `Tool "${toolNameRaw}" is not available.`;
         } else {
           const toolRes = await hub.callBrowserTool(
-            browserId,
+            requestedBrowserId,
             parsedTool.data as BrowserToolName,
-            parsedArgs,
+            toolArgsWithoutBrowser,
             runId ?? undefined,
           );
           resultOk = toolRes.ok;
@@ -429,7 +501,7 @@ export async function runAgentTurn(params: {
               runId,
               stepIndex,
               toolName: toolNameRaw,
-              argsJson: parsedArgs,
+              argsJson: displayArgs,
               resultJson: resultOk ? (resultData ?? { ok: true }) : null,
               screenshotDataUrl: screenshotDataUrl ?? null,
               error: resultError ?? null,
@@ -445,7 +517,7 @@ export async function runAgentTurn(params: {
             stepId,
             stepIndex,
             toolName: toolNameRaw,
-            args: parsedArgs,
+            args: displayArgs,
             status: resultOk ? "completed" : "failed",
             result: resultData,
             error: resultError,
@@ -455,7 +527,7 @@ export async function runAgentTurn(params: {
 
         const toolContent = resultOk
           ? screenshotDataUrl
-            ? JSON.stringify({ ok: true, screenshotCaptured: true })
+            ? JSON.stringify({ ok: true, screenshotCaptured: true, ...(typeof resultData === "object" && resultData ? resultData : {}) })
             : truncateToolOutput(resultData ?? { ok: true })
           : JSON.stringify({ ok: false, error: resultError ?? "Tool execution failed" });
 
@@ -471,7 +543,6 @@ export async function runAgentTurn(params: {
       finalText = "Reached the maximum number of tool steps for this turn.";
     }
 
-    // Rough DeepSeek V3 pricing estimate ($0.27/M input, $1.10/M output)
     const estimatedCostUsd =
       (totalInputTokens / 1_000_000) * 0.27 + (totalOutputTokens / 1_000_000) * 1.1;
 
