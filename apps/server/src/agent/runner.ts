@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ilike } from "drizzle-orm";
 import { BrowserToolNameSchema, type BrowserToolName } from "@agent/shared";
 import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
@@ -351,11 +351,13 @@ function buildToolDefinitions(options: {
       type: "function",
       function: {
         name: "list_emails",
-        description: "List recent received (inbound) and sent (outbound) emails stored from the Postal email inbox.",
+        description:
+          "List recent received (inbound) and sent (outbound) emails stored from the Postal email inbox. Optionally filter by recipient address (toAddress).",
         parameters: {
           type: "object",
           properties: {
             direction: { type: "string", enum: ["all", "inbound", "outbound"], description: "Filter by direction (default all)" },
+            toAddress: { type: "string", description: "Optional recipient email address to filter by (e.g. signup123@marspanel.app)" },
             limit: { type: "integer", description: "Max emails to return (default 15, max 50)" },
           },
           additionalProperties: false,
@@ -707,8 +709,13 @@ export async function runAgentTurn(params: {
         ? `\n\nIf a page needs an image upload and the user hasn't provided one yet, call request_image(prompt) to ask them. The user can upload an image or click Skip.`
         : "";
 
+  const fromDomain = config.POSTAL_FROM_EMAIL?.split("@")[1];
   const emailHintBlock = hasPostal
-    ? `\n\nPostal email is connected (from: ${config.POSTAL_FROM_EMAIL ?? "configured"}). You can check incoming emails with list_emails / read_email (great for verification codes/OTPs) and send emails with send_email.`
+    ? `\n\nPostal email is connected (default sender: ${config.POSTAL_FROM_EMAIL ?? "configured"}).${
+        fromDomain
+          ? ` For receiving emails (e.g. signups, OTPs, verification links), you can invent and use ANY address ending in @${fromDomain} (such as a unique handle like agent-${Math.floor(1000 + Math.random() * 9000)}@${fromDomain}) and then call list_emails / read_email to read incoming messages.`
+          : ""
+      } You can also send emails with send_email.`
     : `\n\nYou can check any received emails stored in the inbox via list_emails / read_email.`;
 
   const conversation: ChatCompletionMessage[] = [
@@ -1005,13 +1012,26 @@ export async function runAgentTurn(params: {
           }
         } else if (toolNameRaw === "list_emails") {
           const dir = typeof parsedArgs.direction === "string" ? parsedArgs.direction : "all";
+          const toFilter =
+            typeof parsedArgs.toAddress === "string" && parsedArgs.toAddress.trim()
+              ? parsedArgs.toAddress.trim()
+              : null;
           const lim = Math.min(Math.max(Number(parsedArgs.limit ?? 15), 1), 50);
+
+          const conditions = [];
+          if (dir === "inbound" || dir === "outbound") {
+            conditions.push(eq(schema.emails.direction, dir));
+          }
+          if (toFilter) {
+            conditions.push(ilike(schema.emails.toAddress, `%${toFilter}%`));
+          }
+
           const rows =
-            dir === "inbound" || dir === "outbound"
+            conditions.length > 0
               ? await db
                   .select()
                   .from(schema.emails)
-                  .where(eq(schema.emails.direction, dir))
+                  .where(conditions.length === 1 ? conditions[0]! : and(...conditions))
                   .orderBy(desc(schema.emails.createdAt))
                   .limit(lim)
               : await db
