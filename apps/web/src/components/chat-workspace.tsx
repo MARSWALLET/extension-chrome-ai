@@ -158,8 +158,13 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeChatIdRef = useRef<string | null>(initialChatId ?? null);
+  const browsersRef = useRef<BrowserDto[]>([]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const midRunImgInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    browsersRef.current = browsers;
+  }, [browsers]);
 
   const streamBufferRef = useRef("");
   const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -221,6 +226,12 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
             })),
           );
           setApprovalMode(res.data.chat.approvalMode);
+          const chatBrowserId = res.data.chat.browserId;
+          if (chatBrowserId && browsersRef.current.some((b) => b.id === chatBrowserId && !b.revokedAt)) {
+            setBrowserTarget(chatBrowserId);
+          } else if (chatBrowserId === null) {
+            setBrowserTarget(ALL_BROWSERS_VALUE);
+          }
           setActiveRunSteps([]);
           clearStreamBuffer();
         }
@@ -296,7 +307,20 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
       setActiveScheduleCountHint(boot.activeScheduleCount);
 
       const online = boot.browsers.filter((b) => !b.revokedAt && b.online);
+      const loadedChat = chatRes?.ok ? chatRes.data?.chat : null;
+      const loadedChatBrowserId = loadedChat?.browserId ?? null;
       setBrowserTarget((cur) => {
+        if (loadedChat) {
+          if (
+            loadedChatBrowserId &&
+            boot.browsers.some((b) => b.id === loadedChatBrowserId && !b.revokedAt)
+          ) {
+            return loadedChatBrowserId;
+          }
+          if (loadedChatBrowserId === null) {
+            return ALL_BROWSERS_VALUE;
+          }
+        }
         if (cur !== ALL_BROWSERS_VALUE && cur !== NO_BROWSER_VALUE) {
           if (boot.browsers.some((b) => b.id === cur && !b.revokedAt)) return cur;
         }

@@ -80,6 +80,20 @@ export const PromptComposer = memo(function PromptComposer({
 
   const activeBrowsers = browsers.filter((b) => !b.revokedAt);
   const onlineBrowsers = activeBrowsers.filter((b) => b.online);
+  const nameCounts = new Map<string, number>();
+  for (const b of activeBrowsers) {
+    const key = b.name.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const formatBrowserName = (b: BrowserDto) =>
+    (nameCounts.get(b.name.trim().toLowerCase()) ?? 0) > 1
+      ? `${b.name} (${b.id.slice(0, 4)})`
+      : b.name;
+  const selectedBrowser =
+    browserTarget !== ALL_BROWSERS_VALUE && browserTarget !== NO_BROWSER_VALUE
+      ? activeBrowsers.find((b) => b.id === browserTarget) ?? null
+      : null;
+  const isSelectedOffline = Boolean(selectedBrowser && !selectedBrowser.online);
   const attachBadgeCount = activeRefCount + attachedImages.length;
 
   async function handleAttachPromptImages(e: React.ChangeEvent<HTMLInputElement>) {
@@ -163,7 +177,9 @@ export const PromptComposer = memo(function PromptComposer({
               : "Pair a browser or ask anything..."
             : browserTarget === NO_BROWSER_VALUE
               ? "Ask anything (chat only)..."
-              : `Prompt ${activeBrowsers.find((b) => b.id === browserTarget)?.name ?? "browser"}...`
+              : isSelectedOffline
+                ? `${formatBrowserName(selectedBrowser!)} is offline — reconnect extension or switch browser...`
+                : `Prompt ${selectedBrowser ? formatBrowserName(selectedBrowser) : "browser"}...`
         }
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
@@ -243,7 +259,9 @@ export const PromptComposer = memo(function PromptComposer({
               ) : browserTarget === NO_BROWSER_VALUE ? (
                 <Globe className="h-3.5 w-3.5" />
               ) : (
-                <MonitorSmartphone className="h-3.5 w-3.5 text-emerald-600" />
+                <MonitorSmartphone
+                  className={`h-3.5 w-3.5 ${isSelectedOffline ? "text-amber-500" : "text-emerald-600"}`}
+                />
               )}
             </span>
             <select
@@ -251,14 +269,18 @@ export const PromptComposer = memo(function PromptComposer({
               value={browserTarget}
               onChange={(e) => onBrowserTargetChange(e.target.value)}
               disabled={sending}
-              className="h-8 appearance-none rounded-lg border border-border/80 bg-muted/40 py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:border-primary/40 focus:outline-none cursor-pointer"
+              className={`h-8 appearance-none rounded-lg border py-1 pr-7 pl-8 text-xs font-medium text-foreground transition-colors focus:border-primary/40 focus:outline-none cursor-pointer ${
+                isSelectedOffline
+                  ? "border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/15"
+                  : "border-border/80 bg-muted/40 hover:bg-muted"
+              }`}
             >
               <option value={ALL_BROWSERS_VALUE}>
-                All browsers ({onlineBrowsers.length})
+                All browsers ({onlineBrowsers.length} online)
               </option>
               {activeBrowsers.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name} {b.online ? "●" : "○"}
+                  {formatBrowserName(b)} · {b.online ? "Online" : "Offline"}
                 </option>
               ))}
               <option value={NO_BROWSER_VALUE}>Chat only</option>

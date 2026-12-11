@@ -497,13 +497,28 @@ export class WsHub {
             .set({ usedAt: now })
             .where(eq(schema.pairingCodes.id, codeRow.id));
 
+          const baseName = msg.browserName.trim() || "My Chrome";
+          const activeBrowsers = await this.db
+            .select({ name: schema.browsers.name })
+            .from(schema.browsers)
+            .where(isNull(schema.browsers.revokedAt));
+          const usedNames = new Set(activeBrowsers.map((b) => b.name.trim().toLowerCase()));
+          let uniqueName = baseName;
+          if (usedNames.has(uniqueName.toLowerCase())) {
+            let suffix = 2;
+            while (usedNames.has(`${baseName} (${suffix})`.toLowerCase())) {
+              suffix += 1;
+            }
+            uniqueName = `${baseName} (${suffix})`;
+          }
+
           const deviceToken = generateDeviceToken();
           const tokenHash = hashSecret(deviceToken);
 
           const [browser] = await this.db
             .insert(schema.browsers)
             .values({
-              name: msg.browserName,
+              name: uniqueName,
               tokenHash,
               lastSeenAt: now,
             })
@@ -545,13 +560,13 @@ export class WsHub {
           }
 
           const now = new Date();
-          const nextName = msg.browserName?.trim() || browser.name;
+          // DB name is authoritative so renames in Settings persist across reconnects.
+          const nextName = browser.name.trim() || msg.browserName?.trim() || "My Chrome";
 
           await this.db
             .update(schema.browsers)
             .set({
               lastSeenAt: now,
-              ...(nextName !== browser.name ? { name: nextName } : {}),
             })
             .where(eq(schema.browsers.id, browser.id));
 

@@ -5,6 +5,11 @@ import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
 import type { UploadedImagePayload, WsHub } from "../ws/hub.js";
 import { sendPostalEmail } from "../routes/emails.js";
+import {
+  attachBrowserContextToResult,
+  resolveBrowserTarget,
+  type OnlineBrowserInfo,
+} from "./browser-target.js";
 
 interface ToolCallObject {
   id: string;
@@ -67,7 +72,7 @@ function buildToolDefinitions(options: {
         browserId: {
           type: "string",
           description:
-            "Target browser ID from the list of online browsers. Omit to use the first online browser.",
+            "Target browser ID (UUID) or exact browser name from the online browsers list. Required when 2 or more browsers are online (except list_tabs, which lists all browsers if omitted).",
         },
       }
     : {};
@@ -692,18 +697,21 @@ export async function runAgentTurn(params: {
 
   let systemPrompt: string;
   if (isMulti && hasTools) {
-    const browserList = onlineBrowsers.map((b) => `- ${b.name} (browserId: "${b.id}")`).join("\n");
+    const browserList = onlineBrowsers.map((b) => `- "${b.name}" (browserId: "${b.id}")`).join("\n");
     systemPrompt = [
-      "You are Personal Browser Agent operating in MULTI-BROWSER mode across all connected Chrome browsers.",
+      "You are Personal Browser Agent operating in MULTI-BROWSER mode across multiple connected Chrome browsers.",
       "Online browsers available right now:",
       browserList,
-      "Pass `browserId` to any browser tool to target a specific browser. You can coordinate across multiple browsers.",
-      "Always call `read_page` first to discover element ref IDs (e.g. e1, e2) before clicking or typing.",
+      "CRITICAL MULTI-BROWSER RULES:",
+      "- Always pass `browserId` (UUID or exact browser name) to every browser tool when 2+ browsers are online, except `list_tabs` which can omit `browserId` to list tabs across all online browsers.",
+      "- Each browser has its own independent `tabId` integers and element `ref` IDs (e.g. e1, e2). NEVER reuse a `tabId` or `ref` from one browser on a different browser.",
+      "- Always call `read_page` on that same browser before clicking or typing.",
       "Be concise, accurate, and format your final answers in clean Markdown.",
     ].join("\n");
   } else if (hasTools) {
+    const selectedName = onlineBrowsers.find((b) => b.id === browserId)?.name ?? "Chrome";
     systemPrompt = [
-      "You are Personal Browser Agent, a helpful AI assistant connected directly to the user's live Chrome browser.",
+      `You are Personal Browser Agent, a helpful AI assistant connected exclusively to the user's Chrome browser "${selectedName}" (browserId: "${browserId}").`,
       "You can inspect tabs, navigate, read pages, click elements, type into forms, press keys, select dropdowns, scroll, wait for text, upload files, and take screenshots.",
       "When interacting with a page, call `read_page` first to discover element ref IDs (like e1, e2) before clicking or typing.",
       "Be concise, accurate, and format your final answers in clean Markdown.",
@@ -850,18 +858,37 @@ export async function runAgentTurn(params: {
           parsedArgs = {};
         }
 
-        const requestedBrowserId =
-          isMulti && typeof parsedArgs.browserId === "string" && parsedArgs.browserId.trim()
-            ? parsedArgs.browserId.trim()
-            : primaryBrowserId;
+        const parsedTool = BrowserToolNameSchema.safeParse(toolNameRaw);
+        const isBrowserAction = parsedTool.success || toolNameRaw === "upload_file";
+        const currentOnlineBrowsers = hub.getOnlineBrowsers();
+        const browserResolution = isBrowserAction
+          ? resolveBrowserTarget({
+              isMulti,
+              primaryBrowserId,
+              requestedTarget: parsedArgs.browserId,
+              toolName: toolNameRaw,
+              onlineBrowsers: currentOnlineBrowsers,
+            })
+          : null;
 
-        const targetBrowserInfo = onlineBrowsers.find((b) => b.id === requestedBrowserId);
+        let targetBrowserInfo: OnlineBrowserInfo | undefined;
+        if (browserResolution?.kind === "single") {
+          targetBrowserInfo = browserResolution.browser;
+        }
+
         const toolArgsWithoutBrowser = { ...parsedArgs };
         delete toolArgsWithoutBrowser.browserId;
 
+        const browserLabel =
+          browserResolution?.kind === "all"
+            ? `All (${browserResolution.browsers.length} browsers)`
+            : targetBrowserInfo && (isMulti || currentOnlineBrowsers.length > 1)
+              ? targetBrowserInfo.name
+              : undefined;
+
         const displayArgs: Record<string, unknown> = {
           ...toolArgsWithoutBrowser,
-          ...(isMulti && targetBrowserInfo ? { _browser: targetBrowserInfo.name } : {}),
+          ...(browserLabel ? { _browser: browserLabel } : {}),
         };
 
         const stepId = randomUUID();
@@ -956,7 +983,6 @@ export async function runAgentTurn(params: {
           approvalStatus,
         });
 
-        const parsedTool = BrowserToolNameSchema.safeParse(toolNameRaw);
         let resultOk = false;
         let resultData: unknown;
         let resultError: string | undefined;
@@ -1166,12 +1192,14 @@ export async function runAgentTurn(params: {
           const storedImg = availableImages.get(imageId);
           if (!storedImg) {
             resultError = `Image "${imageId}" not found. Call request_image first to ask the user for an image.`;
-          } else if (!requestedBrowserId) {
-            resultError = "No online browser available for upload_file.";
+          } else if (!browserResolution || browserResolution.kind === "error") {
+            resultError = browserResolution?.error ?? "No online browser available for upload_file.";
+          } else if (browserResolution.kind !== "single") {
+            resultError = "upload_file must target a single browser.";
           } else {
             displayArgs.fileName = storedImg.fileName;
             const toolRes = await hub.callBrowserTool(
-              requestedBrowserId,
+              browserResolution.browser.id,
               "upload_file",
               {
                 ref: toolArgsWithoutBrowser.ref,
@@ -1186,11 +1214,31 @@ export async function runAgentTurn(params: {
             resultData = toolRes.data;
             resultError = toolRes.error;
           }
-        } else if (!parsedTool.success || !requestedBrowserId) {
+        } else if (!parsedTool.success || !browserResolution) {
           resultError = `Tool "${toolNameRaw}" is not available.`;
-        } else {
+        } else if (browserResolution.kind === "error") {
+          resultError = browserResolution.error;
+        } else if (browserResolution.kind === "all" && parsedTool.data === "list_tabs") {
+          const allResults = await Promise.all(
+            browserResolution.browsers.map(async (b) => {
+              const res = await hub.callBrowserTool(b.id, "list_tabs", {}, runId ?? undefined);
+              return {
+                browserId: b.id,
+                browserName: b.name,
+                ok: res.ok,
+                tabs: res.ok ? res.data : undefined,
+                ...(res.error ? { error: res.error } : {}),
+              };
+            }),
+          );
+          resultOk = allResults.some((r) => r.ok);
+          resultData = { browsers: allResults };
+          if (!resultOk) {
+            resultError = allResults.map((r) => `${r.browserName}: ${r.error ?? "failed"}`).join("; ");
+          }
+        } else if (browserResolution.kind === "single") {
           const toolRes = await hub.callBrowserTool(
-            requestedBrowserId,
+            browserResolution.browser.id,
             parsedTool.data as BrowserToolName,
             toolArgsWithoutBrowser,
             runId ?? undefined,
@@ -1201,6 +1249,8 @@ export async function runAgentTurn(params: {
           if (toolRes.screenshotBase64) {
             screenshotDataUrl = `data:image/png;base64,${toolRes.screenshotBase64}`;
           }
+        } else {
+          resultError = "Invalid browser resolution state.";
         }
 
         if (runId) {
@@ -1239,10 +1289,19 @@ export async function runAgentTurn(params: {
           approvalStatus,
         });
 
+        const modelResultData =
+          resultOk && isMulti && isBrowserAction && targetBrowserInfo
+            ? attachBrowserContextToResult(resultData, targetBrowserInfo)
+            : resultData;
+
         const toolContent = resultOk
           ? screenshotDataUrl
-            ? JSON.stringify({ ok: true, screenshotCaptured: true, ...(typeof resultData === "object" && resultData ? resultData : {}) })
-            : truncateToolOutput(resultData ?? { ok: true })
+            ? JSON.stringify({
+                ok: true,
+                screenshotCaptured: true,
+                ...(typeof modelResultData === "object" && modelResultData ? modelResultData : {}),
+              })
+            : truncateToolOutput(modelResultData ?? { ok: true })
           : JSON.stringify({ ok: false, error: resultError ?? "Tool execution failed" });
 
         conversation.push({
