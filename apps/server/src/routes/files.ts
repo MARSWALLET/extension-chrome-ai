@@ -6,7 +6,7 @@ import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
 import {
   decodeBase64Payload,
-  MAX_LIBRARY_FILE_BYTES,
+  MAX_LIBRARY_BODY_LIMIT,
   saveLibraryFile,
   toLibraryFileDto,
 } from "../files/library.js";
@@ -133,7 +133,12 @@ export function registerFileRoutes(
 
   const CreateLibraryBodySchema = z.object({
     name: z.string().trim().min(1).max(200),
-    mimeType: z.string().trim().min(1).max(120).default("application/octet-stream"),
+    mimeType: z
+      .string()
+      .trim()
+      .max(120)
+      .optional()
+      .transform((v) => (v && v.length > 0 ? v : "application/octet-stream")),
     dataBase64: z.string().min(1),
   });
 
@@ -160,7 +165,7 @@ export function registerFileRoutes(
 
   app.post(
     "/api/library",
-    { bodyLimit: MAX_LIBRARY_FILE_BYTES + 1024 * 1024 },
+    { bodyLimit: MAX_LIBRARY_BODY_LIMIT },
     async (request, reply) => {
       if (!(await requireAuth(request, reply, config))) return;
       const parsed = CreateLibraryBodySchema.safeParse(request.body ?? {});
@@ -179,6 +184,7 @@ export function registerFileRoutes(
         });
         return reply.code(201).send({ file: toLibraryFileDto(created, true) });
       } catch (err) {
+        request.log.error({ err }, "Failed to save library file");
         return reply.code(400).send({ error: err instanceof Error ? err.message : "Failed to save file." });
       }
     },

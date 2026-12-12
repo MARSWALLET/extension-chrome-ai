@@ -312,6 +312,7 @@ export function SettingsView({
     setUploadingLibrary(true);
     try {
       let next = [...libraryFiles];
+      let uploadedCount = 0;
       for (const file of Array.from(selected)) {
         const { dataBase64 } = await fileToBase64(file);
         const res = await apiFetch<{ file: LibraryFileDto }>("/api/library", {
@@ -327,9 +328,14 @@ export function SettingsView({
           break;
         }
         next = [res.data.file, ...next];
+        uploadedCount += 1;
       }
       onLibraryFilesChange(next);
-      setNotice("Saved to your File Library for future use.");
+      if (uploadedCount > 0) {
+        setNotice(`Saved ${uploadedCount} file${uploadedCount === 1 ? "" : "s"} to your File Library for future use.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to upload file.");
     } finally {
       setUploadingLibrary(false);
       if (libraryInputRef.current) libraryInputRef.current.value = "";
@@ -929,7 +935,6 @@ export function SettingsView({
                     ref={libraryInputRef}
                     type="file"
                     multiple
-                    accept=".pdf,.txt,.md,.csv,.json,.doc,.docx,image/*,*/*"
                     className="hidden"
                     onChange={handleUploadLibraryFiles}
                   />

@@ -25,11 +25,11 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    const errObj = parsed as { error?: string } | undefined;
+    const errObj = parsed as { error?: string; message?: string } | undefined;
     return {
       ok: false,
       status: res.status,
-      error: errObj?.error ?? `Request failed (${res.status})`,
+      error: errObj?.message || errObj?.error || `Request failed (${res.status})`,
     };
   }
 

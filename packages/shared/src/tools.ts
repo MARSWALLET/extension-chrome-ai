@@ -82,6 +82,7 @@ export const ToolInputs = {
   read_page: z.object({
     tabId: z.number().int().positive().optional(),
     includeIframes: z.boolean().default(true),
+    detail: z.enum(["compact", "full"]).default("compact"),
   }),
   screenshot: z.object({
     tabId: z.number().int().positive().optional(),
@@ -150,6 +151,9 @@ export const ToolInputs = {
   list_files: z.object({}),
   read_file: z.object({
     id: z.string().uuid(),
+    query: z.string().min(1).max(200).optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(500).max(12000).optional(),
   }),
   create_pdf: z.object({
     name: z.string().min(1).max(160),

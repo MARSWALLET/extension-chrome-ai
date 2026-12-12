@@ -61,7 +61,12 @@ const FileResponseBodySchema = z.object({
   skipped: z.boolean().default(false),
   libraryFileId: z.uuid().optional(),
   fileName: z.string().trim().min(1).max(200).optional(),
-  mimeType: z.string().trim().min(1).max(120).optional(),
+  mimeType: z
+    .string()
+    .trim()
+    .max(120)
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : "application/octet-stream")),
   dataBase64: z.string().min(1).optional(),
 });
 
@@ -386,7 +391,7 @@ export function registerChatRoutes(
 
   app.post(
     "/api/chats/:id/file-response",
-    { bodyLimit: 16 * 1024 * 1024 },
+    { bodyLimit: 40 * 1024 * 1024 },
     async (request, reply) => {
       if (!(await requireAuth(request, reply, config))) return;
 

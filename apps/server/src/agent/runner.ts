@@ -25,6 +25,14 @@ import {
   resolveBrowserTarget,
   type OnlineBrowserInfo,
 } from "./browser-target.js";
+import {
+  compactSupersededReadPages,
+  estimateDeepSeekCostUsd,
+  extractFileExcerpt,
+  formatReadPageForModel,
+  trimChatHistory,
+  truncateJsonOutput,
+} from "./token-opt.js";
 
 interface ToolCallObject {
   id: string;
@@ -61,6 +69,8 @@ interface DeepSeekStreamChunk {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    prompt_cache_hit_tokens?: number;
+    prompt_cache_miss_tokens?: number;
   };
   error?: {
     message?: string;
@@ -175,13 +185,18 @@ function buildToolDefinitions(options: {
           function: {
             name: "read_page",
             description:
-              "Read the page title, URL, visible text, and interactive elements (with ref IDs like e1, e2 for clicking/typing).",
+              "Read page title, URL, visible text, and interactive elements (ref IDs like e1, e2). Defaults to compact text to save tokens; pass detail:'full' for complete JSON + coordinates.",
             parameters: {
               type: "object",
               properties: {
                 ...browserIdProp,
                 tabId: { type: "integer", description: "Optional tab ID (defaults to active tab)" },
                 includeIframes: { type: "boolean", description: "Include accessible iframes (default true)" },
+                detail: {
+                  type: "string",
+                  enum: ["compact", "full"],
+                  description: "compact (default, token-efficient) or full (complete JSON with rect coordinates)",
+                },
               },
               additionalProperties: false,
             },
@@ -478,11 +493,15 @@ function buildToolDefinitions(options: {
       type: "function",
       function: {
         name: "read_file",
-        description: "Read extracted text from a saved library file (best for PDFs and text files).",
+        description:
+          "Read extracted text (plus PDF pageCount & formFields) from a saved library file. Pass query to search inside long PDFs, or offset/limit to paginate.",
         parameters: {
           type: "object",
           properties: {
             id: { type: "string", description: "Library file UUID" },
+            query: { type: "string", description: "Optional keyword search inside the file to return matching excerpts only" },
+            offset: { type: "integer", description: "Optional character offset (default 0)" },
+            limit: { type: "integer", description: "Optional max characters to return (500-12000, default 6000)" },
           },
           required: ["id"],
           additionalProperties: false,
@@ -587,12 +606,6 @@ function buildToolDefinitions(options: {
   return [...browserTools, ...emailTools, ...fileTools, ...utilityTools];
 }
 
-function truncateToolOutput(data: unknown, maxChars = 14_000): string {
-  const json = JSON.stringify(data);
-  if (json.length <= maxChars) return json;
-  return `${json.slice(0, maxChars)}... [truncated ${json.length - maxChars} chars]`;
-}
-
 async function streamDeepSeekCompletion(params: {
   baseUrl: string;
   apiKey: string;
@@ -605,6 +618,7 @@ async function streamDeepSeekCompletion(params: {
   content: string;
   toolCalls: ToolCallObject[];
   inputTokens: number;
+  cacheHitTokens: number;
   outputTokens: number;
 }> {
   const { baseUrl, apiKey, model, messages, tools, signal, onDelta } = params;
@@ -639,6 +653,7 @@ async function streamDeepSeekCompletion(params: {
   let buffer = "";
   let content = "";
   let inputTokens = 0;
+  let cacheHitTokens = 0;
   let outputTokens = 0;
   const toolCallsMap = new Map<number, ToolCallObject>();
 
@@ -668,6 +683,7 @@ async function streamDeepSeekCompletion(params: {
 
       if (parsed.usage) {
         inputTokens += parsed.usage.prompt_tokens ?? 0;
+        cacheHitTokens += parsed.usage.prompt_cache_hit_tokens ?? 0;
         outputTokens += parsed.usage.completion_tokens ?? 0;
       }
 
@@ -699,7 +715,7 @@ async function streamDeepSeekCompletion(params: {
     .sort((a, b) => a[0] - b[0])
     .map(([, v]) => v);
 
-  return { content, toolCalls, inputTokens, outputTokens };
+  return { content, toolCalls, inputTokens, cacheHitTokens, outputTokens };
 }
 
 export interface RunAgentResult {
@@ -832,7 +848,8 @@ export async function runAgentTurn(params: {
       "CRITICAL MULTI-BROWSER RULES:",
       "- Always pass `browserId` (UUID or exact browser name) to every browser tool when 2+ browsers are online, except `list_tabs` which can omit `browserId` to list tabs across all online browsers.",
       "- Each browser has its own independent `tabId` integers and element `ref` IDs (e.g. e1, e2). NEVER reuse a `tabId` or `ref` from one browser on a different browser.",
-      "- Always call `read_page` on that same browser before clicking or typing.",
+      "- Call `read_page` before clicking/typing (compact by default; pass `detail: \"full\"` if you need full JSON/coordinates).",
+      "- Batch independent `type_text` / `select_option` calls on the same page into ONE response instead of one field per turn.",
       "Be concise, accurate, and format your final answers in clean Markdown.",
     ].join("\n");
   } else if (hasTools) {
@@ -840,7 +857,8 @@ export async function runAgentTurn(params: {
     systemPrompt = [
       `You are Personal Browser Agent, a helpful AI assistant connected exclusively to the user's Chrome browser "${selectedName}" (browserId: "${browserId}").`,
       "You can inspect tabs, navigate, read pages, click elements, type into forms, press keys, select dropdowns, scroll, wait for text, upload files, and take screenshots.",
-      "When interacting with a page, call `read_page` first to discover element ref IDs (like e1, e2) before clicking or typing.",
+      "When interacting with a page, call `read_page` first (compact by default; pass `detail: \"full\"` if you need full JSON/coordinates).",
+      "Batch independent `type_text` / `select_option` calls on the same page into ONE response instead of one field per turn.",
       "Be concise, accurate, and format your final answers in clean Markdown.",
     ].join("\n");
   } else {
@@ -852,14 +870,11 @@ export async function runAgentTurn(params: {
     ].join("\n");
   }
 
-  const imageHintBlock =
-    availableImages.size > 0
-      ? `\n\n## Attached Images Ready for Upload\nThe user attached these images that you can upload to any <input type="file"> using upload_file(ref, imageId):\n${Array.from(availableImages.entries())
-          .map(([id, img]) => `- ${id}: ${img.fileName} (${img.mimeType})`)
-          .join("\n")}`
-      : hasTools
-        ? `\n\nIf a page needs an image upload and the user hasn't provided one yet, call request_image(prompt) to ask them. The user can upload an image or click Skip.`
-        : "";
+  // Keep static instructions in the system prompt for DeepSeek automatic context caching;
+  // put per-turn attached images & library files into the latest user message instead.
+  const staticImageHint = hasTools
+    ? `\n\nIf a page needs an image upload and the user hasn't provided one yet, call request_image(prompt) to ask them. The user can upload an image or click Skip.`
+    : "";
 
   const fromDomain = (mail.fromEmail || config.POSTAL_FROM_EMAIL || "").split("@")[1];
   const emailHintBlock = canSendEmail
@@ -890,36 +905,60 @@ export async function runAgentTurn(params: {
       : [];
 
   const fileHintBlock = `\n\n## File library
-Use request_file to ask the user for a PDF or other file (it is automatically saved to the library for future use; the user can also pick an already-saved file). Use list_files / read_file (returns extracted text plus pageCount and formFields for PDFs), create_pdf (supports markdown headings/lists), and edit_pdf (append_page, stamp_text, merge, extract_pages, remove_pages, rotate_pages, fill_form). You can email saved files with send_email(..., attachmentIds) or upload them to web forms with upload_file(ref, libraryFileId).${
-    attachedLibraryRows.length > 0
-      ? `\nThe user attached these saved files:\n${attachedLibraryRows
-          .map((f) => {
-            const preview = f.extractedText ? f.extractedText.slice(0, 800) : "(no extracted text)";
-            return `- ${f.id}: ${f.name} (${f.mimeType}, ${f.sizeBytes} bytes)\n  Preview: ${preview}`;
-          })
-          .join("\n")}`
-      : ""
-  }`;
+Use request_file to ask the user for a PDF or other file (it is automatically saved to the library for future use; the user can also pick an already-saved file). Use list_files / read_file (supports query search and offset/limit pagination, plus PDF pageCount & formFields), create_pdf (supports markdown headings/lists), and edit_pdf (append_page, stamp_text, merge, extract_pages, remove_pages, rotate_pages, fill_form). You can email saved files with send_email(..., attachmentIds) or upload them to web forms with upload_file(ref, libraryFileId).`;
+
+  const turnAttachmentNotes: string[] = [];
+  if (availableImages.size > 0) {
+    turnAttachmentNotes.push(
+      `[Attached Images Ready for upload_file(ref, imageId):\n${Array.from(availableImages.entries())
+        .map(([id, img]) => `- ${id}: ${img.fileName} (${img.mimeType})`)
+        .join("\n")}]`,
+    );
+  }
+  if (attachedLibraryRows.length > 0) {
+    turnAttachmentNotes.push(
+      `[Attached Library Files:\n${attachedLibraryRows
+        .map((f) => {
+          const preview = f.extractedText ? f.extractedText.slice(0, 600) : "(no extracted text)";
+          return `- ${f.id}: ${f.name} (${f.mimeType}, ${f.sizeBytes} bytes)\n  Preview: ${preview}`;
+        })
+        .join("\n")}]`,
+    );
+  }
+
+  const trimmedHistory = trimChatHistory(
+    historyRows.map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+  );
+  if (turnAttachmentNotes.length > 0 && trimmedHistory.length > 0) {
+    const lastIdx = trimmedHistory.length - 1;
+    const last = trimmedHistory[lastIdx]!;
+    if (last.role === "user") {
+      trimmedHistory[lastIdx] = {
+        role: "user",
+        content: `${last.content}\n\n${turnAttachmentNotes.join("\n\n")}`,
+      };
+    }
+  }
 
   const conversation: ChatCompletionMessage[] = [
     {
       role: "system",
-      content: `${systemPrompt}${referenceBlock}${memoryBlock}${imageHintBlock}${emailHintBlock}${fileHintBlock}`,
+      content: `${systemPrompt}${referenceBlock}${memoryBlock}${staticImageHint}${emailHintBlock}${fileHintBlock}`,
     },
-    ...historyRows.slice(-20).map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: m.content,
-    })),
+    ...trimmedHistory,
   ];
 
   const tools = buildToolDefinitions({ hasBrowserTools: hasTools, multiBrowser: isMulti, canSendEmail });
   const baseUrl = config.DEEPSEEK_BASE_URL.replace(/\/$/, "");
   let totalInputTokens = 0;
+  let totalCacheHitTokens = 0;
   let totalOutputTokens = 0;
   let stepIndex = 0;
   let finalText = "";
   const createdSteps: Array<typeof schema.actionSteps.$inferSelect> = [];
   const streamMessageId = randomUUID();
+  const readPageMetaByToolCallId = new Map<string, { key: string; url: string; title: string }>();
+  const failureCountsBySig = new Map<string, number>();
 
   const controller = new AbortController();
   const controlRunId = runId ?? randomUUID();
@@ -939,15 +978,18 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
         content: string;
         toolCalls: ToolCallObject[];
         inputTokens: number;
+        cacheHitTokens: number;
         outputTokens: number;
       };
+
+      const outboundMessages = compactSupersededReadPages(conversation, readPageMetaByToolCallId);
 
       try {
         streamResult = await streamDeepSeekCompletion({
           baseUrl,
           apiKey: config.DEEPSEEK_API_KEY,
           model: config.AI_MODEL,
-          messages: conversation,
+          messages: outboundMessages,
           tools,
           signal: controller.signal,
           onDelta: (delta) => {
@@ -971,6 +1013,7 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
       }
 
       totalInputTokens += streamResult.inputTokens;
+      totalCacheHitTokens += streamResult.cacheHitTokens;
       totalOutputTokens += streamResult.outputTokens;
 
       const toolCalls = streamResult.toolCalls;
@@ -1145,10 +1188,15 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
         let resultData: unknown;
         let resultError: string | undefined;
         let screenshotDataUrl: string | undefined;
+        const callSignature = `${toolNameRaw}:${JSON.stringify(parsedArgs)}`;
+        const priorFailures = failureCountsBySig.get(callSignature) ?? 0;
 
         if (!approved) {
           resultOk = false;
           resultError = "Action rejected by user.";
+        } else if (priorFailures >= 3) {
+          resultOk = false;
+          resultError = `Stopped retrying "${toolNameRaw}" after 3 identical failed attempts. Try a different approach or ask the user.`;
         } else if (toolNameRaw === "ask_user") {
           const question =
             typeof parsedArgs.question === "string" && parsedArgs.question.trim()
@@ -1419,10 +1467,19 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
             const [pageCount, formFields] = isPdf
               ? await Promise.all([getPdfPageCount(file.content), listPdfFormFields(file.content)])
               : [null, []];
+            const excerpt = extractFileExcerpt(file.extractedText, {
+              query: typeof parsedArgs.query === "string" ? parsedArgs.query : undefined,
+              offset: typeof parsedArgs.offset === "number" ? parsedArgs.offset : undefined,
+              limit: typeof parsedArgs.limit === "number" ? parsedArgs.limit : undefined,
+            });
             resultOk = true;
             resultData = {
-              ...toLibraryFileDto(file, true),
-              extractedText: file.extractedText?.slice(0, 12_000) ?? null,
+              ...toLibraryFileDto(file, false),
+              extractedText: excerpt.excerpt,
+              totalChars: excerpt.totalChars,
+              offset: excerpt.offset,
+              hasMore: excerpt.hasMore,
+              ...(excerpt.matchedSnippets !== undefined ? { matchedSnippets: excerpt.matchedSnippets } : {}),
               ...(isPdf ? { pageCount, formFields } : {}),
             };
           }
@@ -1650,10 +1707,14 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
             resultError = allResults.map((r) => `${r.browserName}: ${r.error ?? "failed"}`).join("; ");
           }
         } else if (browserResolution.kind === "single") {
+          const extensionArgs =
+            parsedTool.data === "read_page"
+              ? Object.fromEntries(Object.entries(toolArgsWithoutBrowser).filter(([k]) => k !== "detail"))
+              : toolArgsWithoutBrowser;
           const toolRes = await hub.callBrowserTool(
             browserResolution.browser.id,
             parsedTool.data as BrowserToolName,
-            toolArgsWithoutBrowser,
+            extensionArgs,
             runId ?? undefined,
           );
           resultOk = toolRes.ok;
@@ -1664,6 +1725,12 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
           }
         } else {
           resultError = "Invalid browser resolution state.";
+        }
+
+        if (!resultOk && approved) {
+          failureCountsBySig.set(callSignature, priorFailures + 1);
+        } else if (resultOk) {
+          failureCountsBySig.delete(callSignature);
         }
 
         if (runId) {
@@ -1707,15 +1774,30 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
             ? attachBrowserContextToResult(resultData, targetBrowserInfo)
             : resultData;
 
-        const toolContent = resultOk
-          ? screenshotDataUrl
-            ? JSON.stringify({
-                ok: true,
-                screenshotCaptured: true,
-                ...(typeof modelResultData === "object" && modelResultData ? modelResultData : {}),
-              })
-            : truncateToolOutput(modelResultData ?? { ok: true })
-          : JSON.stringify({ ok: false, error: resultError ?? "Tool execution failed" });
+        let toolContent: string;
+        if (!resultOk) {
+          toolContent = JSON.stringify({ ok: false, error: resultError ?? "Tool execution failed" });
+        } else if (screenshotDataUrl) {
+          toolContent = JSON.stringify({
+            ok: true,
+            screenshotCaptured: true,
+            ...(typeof modelResultData === "object" && modelResultData ? modelResultData : {}),
+          });
+        } else if (toolNameRaw === "read_page") {
+          const detail = parsedArgs.detail === "full" ? "full" : "compact";
+          toolContent = formatReadPageForModel(modelResultData, detail);
+          const pageObj = (modelResultData && typeof modelResultData === "object"
+            ? (modelResultData as { tabId?: number; url?: string; title?: string })
+            : {}) as { tabId?: number; url?: string; title?: string };
+          const targetKey = `${targetBrowserInfo?.id ?? browserId ?? "default"}:${pageObj.tabId ?? "active"}`;
+          readPageMetaByToolCallId.set(tc.id, {
+            key: targetKey,
+            url: pageObj.url ?? "",
+            title: pageObj.title ?? "",
+          });
+        } else {
+          toolContent = truncateJsonOutput(modelResultData ?? { ok: true });
+        }
 
         conversation.push({
           role: "tool",
@@ -1731,8 +1813,11 @@ Use request_file to ask the user for a PDF or other file (it is automatically sa
       finalText = "Reached the maximum number of tool steps for this turn.";
     }
 
-    const estimatedCostUsd =
-      (totalInputTokens / 1_000_000) * 0.27 + (totalOutputTokens / 1_000_000) * 1.1;
+    const estimatedCostUsd = estimateDeepSeekCostUsd({
+      inputTokens: totalInputTokens,
+      cacheHitTokens: totalCacheHitTokens,
+      outputTokens: totalOutputTokens,
+    });
 
     const [assistantMessage] = await db
       .insert(schema.messages)

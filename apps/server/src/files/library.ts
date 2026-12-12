@@ -3,7 +3,8 @@ import { extractText } from "unpdf";
 import type { LibraryFileDto } from "@agent/shared";
 import { schema, type Database } from "../db/index.js";
 
-export const MAX_LIBRARY_FILE_BYTES = 12 * 1024 * 1024;
+export const MAX_LIBRARY_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_LIBRARY_BODY_LIMIT = 40 * 1024 * 1024;
 export const EXTRACT_TEXT_LIMIT = 50_000;
 
 type LibraryFileMeta = {
@@ -44,7 +45,7 @@ export async function extractFileText(name: string, mimeType: string, content: B
     /\.(txt|md|csv|json|xml|html|log)$/.test(lower);
 
   if (isText) {
-    return content.toString("utf8").slice(0, EXTRACT_TEXT_LIMIT);
+    return content.toString("utf8").replace(/\u0000/g, "").slice(0, EXTRACT_TEXT_LIMIT);
   }
 
   const isPdf = mimeType === "application/pdf" || lower.endsWith(".pdf");
@@ -53,7 +54,7 @@ export async function extractFileText(name: string, mimeType: string, content: B
   try {
     const result = await extractText(new Uint8Array(content), { mergePages: true });
     const text = Array.isArray(result.text) ? result.text.join("\n") : String(result.text ?? "");
-    const trimmed = text.trim();
+    const trimmed = text.replace(/\u0000/g, "").trim();
     return trimmed ? trimmed.slice(0, EXTRACT_TEXT_LIMIT) : null;
   } catch {
     return null;
@@ -72,7 +73,7 @@ export async function saveLibraryFile(params: {
     throw new Error("File is empty.");
   }
   if (content.byteLength > MAX_LIBRARY_FILE_BYTES) {
-    throw new Error("File is larger than 12 MB.");
+    throw new Error(`File is larger than ${Math.round(MAX_LIBRARY_FILE_BYTES / (1024 * 1024))} MB.`);
   }
 
   const extractedText = await extractFileText(name, mimeType, content);

@@ -200,6 +200,8 @@ export const PromptComposer = memo(function PromptComposer({
             prev.some((x) => x.id === res.data!.file.id) ? prev : [...prev, res.data!.file].slice(0, 8),
           );
         }
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Failed to upload file.");
       } finally {
         setUploadingFile(false);
       }
@@ -420,7 +422,6 @@ export const PromptComposer = memo(function PromptComposer({
               <input
                 ref={attachFileInputRef}
                 type="file"
-                accept=".pdf,.txt,.md,.csv,.json,.doc,.docx,*/*"
                 multiple
                 className="hidden"
                 onChange={handleAttachLibraryDocs}
