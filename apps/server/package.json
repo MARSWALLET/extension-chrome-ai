@@ -21,12 +21,17 @@
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
+    "imapflow": "^2.12.2",
+    "nodemailer": "^10.6.6",
+    "pdf-lib": "^1.17.1",
     "postgres": "^3.4.11",
+    "unpdf": "^3.0.0",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/ws": "^8.18.1",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",

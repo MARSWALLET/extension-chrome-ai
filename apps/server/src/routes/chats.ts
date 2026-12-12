@@ -34,6 +34,7 @@ const SendMessageBodySchema = z.object({
   browserMode: z.enum(["single", "all"]).default("single"),
   approvalMode: z.enum(["ask_first", "auto"]).optional(),
   images: z.array(ImageAttachmentSchema).max(5).optional(),
+  libraryFileIds: z.array(z.uuid()).max(8).optional(),
 });
 
 const UserReplyBodySchema = z.object({
@@ -53,6 +54,15 @@ const ImageResponseBodySchema = z.object({
   fileName: z.string().trim().min(1).max(200).optional(),
   mimeType: z.string().trim().min(1).max(100).optional(),
   dataBase64: z.string().min(1).max(15_000_000).optional(),
+});
+
+const FileResponseBodySchema = z.object({
+  requestId: z.uuid(),
+  skipped: z.boolean().default(false),
+  libraryFileId: z.uuid().optional(),
+  fileName: z.string().trim().min(1).max(200).optional(),
+  mimeType: z.string().trim().min(1).max(120).optional(),
+  dataBase64: z.string().min(1).optional(),
 });
 
 function toChatDto(row: typeof schema.chats.$inferSelect): ChatDto {
@@ -75,7 +85,7 @@ export function registerChatRoutes(
   app.get("/api/bootstrap", async (request, reply) => {
     if (!(await requireAuth(request, reply, config))) return;
 
-    const [browserRows, chatRows, refCountRows, emailCountRows, schedCountRows] = await Promise.all([
+    const [browserRows, chatRows, refCountRows, emailCountRows, schedCountRows, libraryCountRows] = await Promise.all([
       db.select().from(schema.browsers).orderBy(desc(schema.browsers.createdAt)),
       db.select().from(schema.chats).orderBy(desc(schema.chats.updatedAt)).limit(50),
       db
@@ -87,6 +97,7 @@ export function registerChatRoutes(
         .select({ count: sql<number>`count(*)::int` })
         .from(schema.scheduledTasks)
         .where(eq(schema.scheduledTasks.enabled, true)),
+      db.select({ count: sql<number>`count(*)::int` }).from(schema.libraryFiles),
     ]);
 
     return reply.send({
@@ -103,6 +114,7 @@ export function registerChatRoutes(
       activeRefCount: refCountRows[0]?.count ?? 0,
       emailCount: emailCountRows[0]?.count ?? 0,
       activeScheduleCount: schedCountRows[0]?.count ?? 0,
+      libraryFileCount: libraryCountRows[0]?.count ?? 0,
     });
   });
 
@@ -373,6 +385,38 @@ export function registerChatRoutes(
   );
 
   app.post(
+    "/api/chats/:id/file-response",
+    { bodyLimit: 16 * 1024 * 1024 },
+    async (request, reply) => {
+      if (!(await requireAuth(request, reply, config))) return;
+
+      const parsed = FileResponseBodySchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid file response payload" });
+      }
+
+      const hasNewFile = !parsed.data.skipped && Boolean(parsed.data.dataBase64);
+      const hasExistingFile = !parsed.data.skipped && Boolean(parsed.data.libraryFileId);
+      const resolved = hub.resolveUserFile(parsed.data.requestId, {
+        skipped: parsed.data.skipped || (!hasNewFile && !hasExistingFile),
+        ...(hasExistingFile ? { libraryFileId: parsed.data.libraryFileId } : {}),
+        file: hasNewFile
+          ? {
+              fileName: parsed.data.fileName ?? "file.bin",
+              mimeType: parsed.data.mimeType ?? "application/octet-stream",
+              dataBase64: parsed.data.dataBase64!,
+            }
+          : undefined,
+      });
+
+      if (!resolved) {
+        return reply.code(404).send({ error: "File request already resolved or expired" });
+      }
+      return reply.send({ ok: true });
+    },
+  );
+
+  app.post(
     "/api/chats/:id/messages",
     { bodyLimit: 20 * 1024 * 1024 },
     async (request, reply) => {
@@ -440,6 +484,7 @@ export function registerChatRoutes(
         browserMode: parsed.data.browserMode,
         approvalMode: effectiveApprovalMode,
         initialImages: parsed.data.images,
+        initialLibraryFileIds: parsed.data.libraryFileIds,
         config,
         db,
         hub,

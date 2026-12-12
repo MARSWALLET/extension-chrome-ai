@@ -1,10 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, ilike } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray } from "drizzle-orm";
 import { BrowserToolNameSchema, type BrowserToolName } from "@agent/shared";
 import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
 import type { UploadedImagePayload, WsHub } from "../ws/hub.js";
-import { sendPostalEmail } from "../routes/emails.js";
+import { decodeBase64Payload, getLibraryFile, saveLibraryFile, toLibraryFileDto } from "../files/library.js";
+import {
+  appendPdfPage,
+  createPdfBuffer,
+  ensurePdfName,
+  extractPdfPages,
+  fillPdfForm,
+  getPdfPageCount,
+  listPdfFormFields,
+  mergePdfBuffers,
+  removePdfPages,
+  rotatePdfPages,
+  stampPdfText,
+} from "../files/pdf.js";
+import { sendOutboundEmail } from "../mail/send.js";
+import { getMailSettingsRow, toMailSettingsDto } from "../mail/settings.js";
 import {
   attachBrowserContextToResult,
   resolveBrowserTarget,
@@ -64,9 +79,9 @@ const APPROVAL_REQUIRED_TOOLS = new Set([
 function buildToolDefinitions(options: {
   hasBrowserTools: boolean;
   multiBrowser: boolean;
-  hasPostal: boolean;
+  canSendEmail: boolean;
 }) {
-  const { hasBrowserTools, multiBrowser, hasPostal } = options;
+  const { hasBrowserTools, multiBrowser, canSendEmail } = options;
   const browserIdProp = multiBrowser
     ? {
         browserId: {
@@ -334,16 +349,17 @@ function buildToolDefinitions(options: {
           function: {
             name: "upload_file",
             description:
-              "Upload an image previously provided by the user (using its imageId from their message or from request_image) into a file input (<input type='file'>) element ref from read_page.",
+              "Upload an image (imageId) OR a saved library file / PDF (libraryFileId) into a webpage <input type='file'> element ref from read_page.",
             parameters: {
               type: "object",
               properties: {
                 ...browserIdProp,
                 ref: { type: "string", description: "File input element ref from read_page" },
                 imageId: { type: "string", description: "Image ID (e.g. img_1) provided by the user or returned by request_image" },
+                libraryFileId: { type: "string", description: "Saved library file UUID (PDF, doc, etc.) from list_files, request_file, create_pdf, or edit_pdf" },
                 tabId: { type: "integer", description: "Optional tab ID" },
               },
-              required: ["ref", "imageId"],
+              required: ["ref"],
               additionalProperties: false,
             },
           },
@@ -357,7 +373,7 @@ function buildToolDefinitions(options: {
       function: {
         name: "list_emails",
         description:
-          "List recent received (inbound) and sent (outbound) emails stored from the Postal email inbox. Optionally filter by recipient address (toAddress).",
+          "List recent received (inbound) and sent (outbound) emails. Optionally filter by recipient address (toAddress).",
         parameters: {
           type: "object",
           properties: {
@@ -401,21 +417,27 @@ function buildToolDefinitions(options: {
         },
       },
     },
-    ...(hasPostal
+    ...(canSendEmail
       ? [
           {
             type: "function",
             function: {
               name: "send_email",
-              description: "Send an email via the connected Postal mail server.",
+              description:
+                "Send an email. Prefer SMTP configured in Settings. Attach library files with attachmentIds (PDFs, etc).",
               parameters: {
                 type: "object",
                 properties: {
                   to: { type: "string", description: "Recipient email address(es), comma-separated" },
                   subject: { type: "string", description: "Email subject line" },
                   body: { type: "string", description: "Email body content" },
-                  from: { type: "string", description: "Optional sender email address (defaults to server POSTAL_FROM_EMAIL)" },
+                  from: { type: "string", description: "Optional sender email address" },
                   html: { type: "boolean", description: "Send body as HTML instead of plain text" },
+                  attachmentIds: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Library file UUIDs to attach",
+                  },
                 },
                 required: ["to", "subject", "body"],
                 additionalProperties: false,
@@ -424,6 +446,107 @@ function buildToolDefinitions(options: {
           },
         ]
       : []),
+  ];
+
+  const fileTools = [
+    {
+      type: "function",
+      function: {
+        name: "request_file",
+        description:
+          "Ask the user to upload a PDF or other file, save it to the library for later use, and return its file id plus a text preview.",
+        parameters: {
+          type: "object",
+          properties: {
+            prompt: { type: "string", description: "What file you need and why" },
+            accept: { type: "string", description: "Optional accept attribute, e.g. application/pdf,.pdf" },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "list_files",
+        description: "List saved library files (PDFs and other uploads) with ids, names, and sizes.",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "Read extracted text from a saved library file (best for PDFs and text files).",
+        parameters: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Library file UUID" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "create_pdf",
+        description:
+          "Create a clean multi-page PDF from a title and paragraphs (supports #, ##, ### headings, - bullet lists, 1. numbered lists, and --- rules), then save it in the file library.",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "File name, with or without .pdf" },
+            title: { type: "string", description: "Document title" },
+            paragraphs: { type: "array", items: { type: "string" }, description: "Body paragraphs or light markdown blocks" },
+          },
+          required: ["name", "title", "paragraphs"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "edit_pdf",
+        description:
+          "Edit a saved PDF and save the result as a new library file: append_page, stamp_text, merge, extract_pages, remove_pages, rotate_pages, or fill_form (call read_file first to inspect formFields and pageCount).",
+        parameters: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Source PDF library file UUID" },
+            action: {
+              type: "string",
+              enum: [
+                "append_page",
+                "stamp_text",
+                "merge",
+                "extract_pages",
+                "remove_pages",
+                "rotate_pages",
+                "fill_form",
+              ],
+            },
+            outputName: { type: "string", description: "Optional output filename" },
+            paragraphs: { type: "array", items: { type: "string" }, description: "Paragraphs for append_page" },
+            text: { type: "string", description: "Text to stamp for stamp_text" },
+            page: { type: "integer", description: "0-based page index for stamp_text" },
+            pages: { type: "array", items: { type: "integer" }, description: "0-based page indices for extract_pages, remove_pages, or rotate_pages" },
+            angle: { type: "integer", description: "Rotation angle in degrees (90, 180, 270) for rotate_pages" },
+            fields: { type: "object", additionalProperties: { type: "string" }, description: "Field name -> value map for fill_form" },
+            flatten: { type: "boolean", description: "Flatten form fields after fill_form (default false)" },
+            x: { type: "number" },
+            y: { type: "number" },
+            fontSize: { type: "integer" },
+            mergeIds: { type: "array", items: { type: "string" }, description: "Additional PDF ids to merge after the source" },
+          },
+          required: ["id", "action"],
+          additionalProperties: false,
+        },
+      },
+    },
   ];
 
   const utilityTools = [
@@ -461,7 +584,7 @@ function buildToolDefinitions(options: {
     },
   ];
 
-  return [...browserTools, ...emailTools, ...utilityTools];
+  return [...browserTools, ...emailTools, ...fileTools, ...utilityTools];
 }
 
 function truncateToolOutput(data: unknown, maxChars = 14_000): string {
@@ -590,6 +713,7 @@ export async function runAgentTurn(params: {
   browserMode?: "single" | "all";
   approvalMode?: "ask_first" | "auto";
   initialImages?: UploadedImagePayload[];
+  initialLibraryFileIds?: string[];
   config: ServerConfig;
   db: Database;
   hub: WsHub;
@@ -600,6 +724,7 @@ export async function runAgentTurn(params: {
     browserMode = "single",
     approvalMode = "auto",
     initialImages = [],
+    initialLibraryFileIds = [],
     config,
     db,
     hub,
@@ -665,7 +790,9 @@ export async function runAgentTurn(params: {
   const hasTools = isMulti
     ? onlineBrowsers.length > 0
     : Boolean(browserId && hub.isBrowserOnline(browserId));
-  const hasPostal = Boolean(config.POSTAL_BASE_URL && config.POSTAL_API_KEY);
+  const mailRow = await getMailSettingsRow(db);
+  const mail = toMailSettingsDto(mailRow, config);
+  const canSendEmail = mail.canSend;
 
   const primaryBrowserId = isMulti ? (onlineBrowsers[0]?.id ?? null) : browserId;
 
@@ -720,7 +847,7 @@ export async function runAgentTurn(params: {
     systemPrompt = [
       "You are Personal Browser Agent, a helpful AI assistant.",
       "No paired Chrome browser is currently online for this chat, so browser tools are unavailable right now.",
-      "You still have access to Email (Postal), Memory (`save_memory`), and `ask_user` tools.",
+      "You still have access to Email, the file library, Memory (`save_memory`), and `ask_user` tools.",
       "Answer the user's question helpfully in clean Markdown, and if they asked to control Chrome, let them know to select an online paired browser.",
     ].join("\n");
   }
@@ -734,19 +861,50 @@ export async function runAgentTurn(params: {
         ? `\n\nIf a page needs an image upload and the user hasn't provided one yet, call request_image(prompt) to ask them. The user can upload an image or click Skip.`
         : "";
 
-  const fromDomain = config.POSTAL_FROM_EMAIL?.split("@")[1];
-  const emailHintBlock = hasPostal
-    ? `\n\nPostal email is connected (default sender: ${config.POSTAL_FROM_EMAIL ?? "configured"}).${
+  const fromDomain = (mail.fromEmail || config.POSTAL_FROM_EMAIL || "").split("@")[1];
+  const emailHintBlock = canSendEmail
+    ? `\n\nEmail sending is available via ${mail.smtpConfigured ? "SMTP" : "Postal"} (default sender: ${mail.fromEmail || config.POSTAL_FROM_EMAIL || "configured"}). Attach library files with send_email(..., attachmentIds).${
         fromDomain
-          ? ` For receiving emails (e.g. signups, OTPs, verification links), you can invent and use ANY address ending in @${fromDomain} (such as a unique handle like agent-${Math.floor(1000 + Math.random() * 9000)}@${fromDomain}) and then call list_emails / read_email to read incoming messages.`
-          : ""
-      } You can also send emails with send_email.`
-    : `\n\nYou can check any received emails stored in the inbox via list_emails / read_email.`;
+          ? ` Incoming mail is synced over IMAP when configured. You can also list_emails / read_email.`
+          : mail.imapConfigured
+            ? " Incoming mail is synced over IMAP. Use list_emails / read_email."
+            : " Use list_emails / read_email for stored messages."
+      }`
+    : `\n\nYou can check stored emails via list_emails / read_email. Configure SMTP in Settings to send mail.`;
+
+  const attachedLibraryRows =
+    initialLibraryFileIds.length > 0
+      ? await db
+          .select({
+            id: schema.libraryFiles.id,
+            name: schema.libraryFiles.name,
+            mimeType: schema.libraryFiles.mimeType,
+            sizeBytes: schema.libraryFiles.sizeBytes,
+            extractedText: schema.libraryFiles.extractedText,
+            source: schema.libraryFiles.source,
+            createdAt: schema.libraryFiles.createdAt,
+            updatedAt: schema.libraryFiles.updatedAt,
+          })
+          .from(schema.libraryFiles)
+          .where(inArray(schema.libraryFiles.id, initialLibraryFileIds))
+      : [];
+
+  const fileHintBlock = `\n\n## File library
+Use request_file to ask the user for a PDF or other file (it is automatically saved to the library for future use; the user can also pick an already-saved file). Use list_files / read_file (returns extracted text plus pageCount and formFields for PDFs), create_pdf (supports markdown headings/lists), and edit_pdf (append_page, stamp_text, merge, extract_pages, remove_pages, rotate_pages, fill_form). You can email saved files with send_email(..., attachmentIds) or upload them to web forms with upload_file(ref, libraryFileId).${
+    attachedLibraryRows.length > 0
+      ? `\nThe user attached these saved files:\n${attachedLibraryRows
+          .map((f) => {
+            const preview = f.extractedText ? f.extractedText.slice(0, 800) : "(no extracted text)";
+            return `- ${f.id}: ${f.name} (${f.mimeType}, ${f.sizeBytes} bytes)\n  Preview: ${preview}`;
+          })
+          .join("\n")}`
+      : ""
+  }`;
 
   const conversation: ChatCompletionMessage[] = [
     {
       role: "system",
-      content: `${systemPrompt}${referenceBlock}${memoryBlock}${imageHintBlock}${emailHintBlock}`,
+      content: `${systemPrompt}${referenceBlock}${memoryBlock}${imageHintBlock}${emailHintBlock}${fileHintBlock}`,
     },
     ...historyRows.slice(-20).map((m) => ({
       role: m.role as "user" | "assistant",
@@ -754,7 +912,7 @@ export async function runAgentTurn(params: {
     })),
   ];
 
-  const tools = buildToolDefinitions({ hasBrowserTools: hasTools, multiBrowser: isMulti, hasPostal });
+  const tools = buildToolDefinitions({ hasBrowserTools: hasTools, multiBrowser: isMulti, canSendEmail });
   const baseUrl = config.DEEPSEEK_BASE_URL.replace(/\/$/, "");
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -1140,20 +1298,250 @@ export async function runAgentTurn(params: {
             resultError = "Provide either id or deleteAll: true.";
           }
         } else if (toolNameRaw === "send_email") {
-          const sendRes = await sendPostalEmail({
-            config,
-            db,
-            to: String(parsedArgs.to ?? ""),
-            subject: String(parsedArgs.subject ?? ""),
-            body: String(parsedArgs.body ?? ""),
-            from: typeof parsedArgs.from === "string" ? parsedArgs.from : undefined,
-            html: Boolean(parsedArgs.html),
-          });
-          if (sendRes.ok) {
-            resultOk = true;
-            resultData = { sent: true, emailId: sendRes.email.id, to: sendRes.email.toAddress, subject: sendRes.email.subject };
+          const attachmentIds = Array.isArray(parsedArgs.attachmentIds)
+            ? parsedArgs.attachmentIds.filter((id): id is string => typeof id === "string")
+            : [];
+          const attachments = [];
+          let attachError: string | null = null;
+          for (const id of attachmentIds) {
+            const file = await getLibraryFile(db, id);
+            if (!file) {
+              attachError = `Library file "${id}" was not found.`;
+              break;
+            }
+            attachments.push({
+              filename: file.name,
+              content: file.content,
+              contentType: file.mimeType,
+            });
+          }
+          if (attachError) {
+            resultError = attachError;
           } else {
-            resultError = sendRes.error;
+            const sendRes = await sendOutboundEmail({
+              config,
+              db,
+              to: String(parsedArgs.to ?? ""),
+              subject: String(parsedArgs.subject ?? ""),
+              body: String(parsedArgs.body ?? ""),
+              from: typeof parsedArgs.from === "string" ? parsedArgs.from : undefined,
+              html: Boolean(parsedArgs.html),
+              attachments,
+            });
+            if (sendRes.ok) {
+              resultOk = true;
+              resultData = {
+                sent: true,
+                emailId: sendRes.email.id,
+                to: sendRes.email.toAddress,
+                subject: sendRes.email.subject,
+                attachments: attachments.map((a) => a.filename),
+              };
+            } else {
+              resultError = sendRes.error;
+            }
+          }
+        } else if (toolNameRaw === "request_file") {
+          const promptText =
+            typeof parsedArgs.prompt === "string" && parsedArgs.prompt.trim()
+              ? parsedArgs.prompt.trim()
+              : "Please upload a file.";
+          const accept = typeof parsedArgs.accept === "string" ? parsedArgs.accept : "*/*";
+          const userRes = await hub.requestUserFile(chatId, runId ?? controlRunId, promptText, accept);
+          if (userRes.skipped || (!userRes.file && !userRes.libraryFileId)) {
+            resultOk = true;
+            resultData = { skipped: true, message: "User skipped the file upload." };
+          } else if (userRes.libraryFileId) {
+            const existing = await getLibraryFile(db, userRes.libraryFileId);
+            if (!existing) {
+              resultError = `Selected library file "${userRes.libraryFileId}" was not found.`;
+            } else {
+              const isPdf = existing.mimeType === "application/pdf" || existing.name.toLowerCase().endsWith(".pdf");
+              resultOk = true;
+              resultData = {
+                skipped: false,
+                reusedFromLibrary: true,
+                file: {
+                  ...toLibraryFileDto(existing, true),
+                  extractedText: existing.extractedText?.slice(0, 4000) ?? null,
+                  ...(isPdf ? { pageCount: await getPdfPageCount(existing.content) } : {}),
+                },
+              };
+            }
+          } else if (userRes.file) {
+            try {
+              const saved = await saveLibraryFile({
+                db,
+                name: userRes.file.fileName,
+                mimeType: userRes.file.mimeType,
+                content: decodeBase64Payload(userRes.file.dataBase64),
+                source: "user",
+              });
+              const isPdf = saved.mimeType === "application/pdf" || saved.name.toLowerCase().endsWith(".pdf");
+              resultOk = true;
+              resultData = {
+                skipped: false,
+                savedForFutureUse: true,
+                file: {
+                  ...toLibraryFileDto(saved, true),
+                  extractedText: saved.extractedText?.slice(0, 4000) ?? null,
+                  ...(isPdf ? { pageCount: await getPdfPageCount(saved.content) } : {}),
+                },
+              };
+            } catch (err) {
+              resultError = err instanceof Error ? err.message : "Failed to save uploaded file.";
+            }
+          }
+        } else if (toolNameRaw === "list_files") {
+          const rows = await db
+            .select({
+              id: schema.libraryFiles.id,
+              name: schema.libraryFiles.name,
+              mimeType: schema.libraryFiles.mimeType,
+              sizeBytes: schema.libraryFiles.sizeBytes,
+              extractedText: schema.libraryFiles.extractedText,
+              source: schema.libraryFiles.source,
+              createdAt: schema.libraryFiles.createdAt,
+              updatedAt: schema.libraryFiles.updatedAt,
+            })
+            .from(schema.libraryFiles)
+            .orderBy(desc(schema.libraryFiles.updatedAt))
+            .limit(50);
+          resultOk = true;
+          resultData = rows.map((row) => toLibraryFileDto(row));
+        } else if (toolNameRaw === "read_file") {
+          const fileId = typeof parsedArgs.id === "string" ? parsedArgs.id.trim() : "";
+          const file = fileId ? await getLibraryFile(db, fileId) : null;
+          if (!file) {
+            resultError = `Library file "${fileId}" was not found.`;
+          } else {
+            const isPdf = file.mimeType === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+            const [pageCount, formFields] = isPdf
+              ? await Promise.all([getPdfPageCount(file.content), listPdfFormFields(file.content)])
+              : [null, []];
+            resultOk = true;
+            resultData = {
+              ...toLibraryFileDto(file, true),
+              extractedText: file.extractedText?.slice(0, 12_000) ?? null,
+              ...(isPdf ? { pageCount, formFields } : {}),
+            };
+          }
+        } else if (toolNameRaw === "create_pdf") {
+          const name = ensurePdfName(String(parsedArgs.name ?? "document.pdf"));
+          const title = String(parsedArgs.title ?? "Document");
+          const paragraphs = Array.isArray(parsedArgs.paragraphs)
+            ? parsedArgs.paragraphs.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+            : [];
+          if (paragraphs.length === 0) {
+            resultError = "create_pdf needs at least one paragraph.";
+          } else {
+            const buf = await createPdfBuffer(title, paragraphs);
+            const saved = await saveLibraryFile({
+              db,
+              name,
+              mimeType: "application/pdf",
+              content: buf,
+              source: "agent",
+            });
+            resultOk = true;
+            resultData = {
+              ...toLibraryFileDto(saved, true),
+              pageCount: await getPdfPageCount(buf),
+            };
+          }
+        } else if (toolNameRaw === "edit_pdf") {
+          const fileId = typeof parsedArgs.id === "string" ? parsedArgs.id.trim() : "";
+          const source = fileId ? await getLibraryFile(db, fileId) : null;
+          if (!source) {
+            resultError = `Library file "${fileId}" was not found.`;
+          } else if (source.mimeType !== "application/pdf" && !source.name.toLowerCase().endsWith(".pdf")) {
+            resultError = "edit_pdf only works on PDF files.";
+          } else {
+            const action = String(parsedArgs.action ?? "");
+            try {
+              let next: Buffer;
+              let extraMeta: Record<string, unknown> = {};
+              if (action === "append_page") {
+                const paragraphs = Array.isArray(parsedArgs.paragraphs)
+                  ? parsedArgs.paragraphs.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+                  : [];
+                if (paragraphs.length === 0) throw new Error("append_page needs paragraphs.");
+                next = await appendPdfPage(source.content, paragraphs);
+              } else if (action === "stamp_text") {
+                const text = typeof parsedArgs.text === "string" ? parsedArgs.text : "";
+                if (!text) throw new Error("stamp_text needs text.");
+                next = await stampPdfText({
+                  existing: source.content,
+                  text,
+                  pageIndex: typeof parsedArgs.page === "number" ? parsedArgs.page : 0,
+                  x: typeof parsedArgs.x === "number" ? parsedArgs.x : undefined,
+                  y: typeof parsedArgs.y === "number" ? parsedArgs.y : undefined,
+                  fontSize: typeof parsedArgs.fontSize === "number" ? parsedArgs.fontSize : undefined,
+                });
+              } else if (action === "merge") {
+                const mergeIds = Array.isArray(parsedArgs.mergeIds)
+                  ? parsedArgs.mergeIds.filter((id): id is string => typeof id === "string")
+                  : [];
+                const extras: Buffer[] = [];
+                for (const id of mergeIds) {
+                  const extra = await getLibraryFile(db, id);
+                  if (!extra) throw new Error(`Merge file "${id}" was not found.`);
+                  extras.push(extra.content);
+                }
+                next = await mergePdfBuffers([source.content, ...extras]);
+              } else if (action === "extract_pages") {
+                const pages = Array.isArray(parsedArgs.pages)
+                  ? parsedArgs.pages.filter((p): p is number => typeof p === "number")
+                  : [];
+                next = await extractPdfPages(source.content, pages);
+              } else if (action === "remove_pages") {
+                const pages = Array.isArray(parsedArgs.pages)
+                  ? parsedArgs.pages.filter((p): p is number => typeof p === "number")
+                  : [];
+                next = await removePdfPages(source.content, pages);
+              } else if (action === "rotate_pages") {
+                const pages = Array.isArray(parsedArgs.pages)
+                  ? parsedArgs.pages.filter((p): p is number => typeof p === "number")
+                  : undefined;
+                const angle = typeof parsedArgs.angle === "number" ? parsedArgs.angle : 90;
+                next = await rotatePdfPages(source.content, pages, angle);
+              } else if (action === "fill_form") {
+                const rawFields = parsedArgs.fields;
+                if (!rawFields || typeof rawFields !== "object" || Array.isArray(rawFields)) {
+                  throw new Error("fill_form needs a fields object mapping field names to values.");
+                }
+                const values: Record<string, string> = {};
+                for (const [k, v] of Object.entries(rawFields as Record<string, unknown>)) {
+                  values[k] = String(v ?? "");
+                }
+                const filled = await fillPdfForm(source.content, values, Boolean(parsedArgs.flatten));
+                next = filled.buffer;
+                extraMeta = { filled: filled.filled, missing: filled.missing };
+              } else {
+                throw new Error(
+                  "Unknown edit_pdf action. Use append_page, stamp_text, merge, extract_pages, remove_pages, rotate_pages, or fill_form.",
+                );
+              }
+              const saved = await saveLibraryFile({
+                db,
+                name: ensurePdfName(
+                  typeof parsedArgs.outputName === "string"
+                    ? parsedArgs.outputName
+                    : `${source.name.replace(/\.pdf$/i, "")}-edited`,
+                ),
+                mimeType: "application/pdf",
+                content: next,
+                source: "agent",
+              });
+              resultOk = true;
+              resultData = {
+                ...toLibraryFileDto(saved, true),
+                pageCount: await getPdfPageCount(next),
+                ...extraMeta,
+              };
+            } catch (err) {
+              resultError = err instanceof Error ? err.message : "PDF edit failed.";
+            }
           }
         } else if (toolNameRaw === "request_image") {
           const promptText =
@@ -1189,30 +1577,55 @@ export async function runAgentTurn(params: {
           }
         } else if (toolNameRaw === "upload_file") {
           const imageId = typeof toolArgsWithoutBrowser.imageId === "string" ? toolArgsWithoutBrowser.imageId : "";
-          const storedImg = availableImages.get(imageId);
-          if (!storedImg) {
-            resultError = `Image "${imageId}" not found. Call request_image first to ask the user for an image.`;
-          } else if (!browserResolution || browserResolution.kind === "error") {
-            resultError = browserResolution?.error ?? "No online browser available for upload_file.";
-          } else if (browserResolution.kind !== "single") {
-            resultError = "upload_file must target a single browser.";
+          const libraryFileId =
+            typeof toolArgsWithoutBrowser.libraryFileId === "string" ? toolArgsWithoutBrowser.libraryFileId : "";
+
+          let payload: { fileName: string; mimeType: string; dataBase64: string } | null = null;
+          if (libraryFileId) {
+            const libFile = await getLibraryFile(db, libraryFileId);
+            if (!libFile) {
+              resultError = `Library file "${libraryFileId}" not found. Call list_files or request_file first.`;
+            } else {
+              payload = {
+                fileName: libFile.name,
+                mimeType: libFile.mimeType,
+                dataBase64: libFile.content.toString("base64"),
+              };
+            }
+          } else if (imageId) {
+            const storedImg = availableImages.get(imageId);
+            if (!storedImg) {
+              resultError = `Image "${imageId}" not found. Call request_image first to ask the user for an image.`;
+            } else {
+              payload = storedImg;
+            }
           } else {
-            displayArgs.fileName = storedImg.fileName;
-            const toolRes = await hub.callBrowserTool(
-              browserResolution.browser.id,
-              "upload_file",
-              {
-                ref: toolArgsWithoutBrowser.ref,
-                fileName: storedImg.fileName,
-                mimeType: storedImg.mimeType,
-                dataBase64: storedImg.dataBase64,
-                ...(toolArgsWithoutBrowser.tabId !== undefined ? { tabId: toolArgsWithoutBrowser.tabId } : {}),
-              },
-              runId ?? undefined,
-            );
-            resultOk = toolRes.ok;
-            resultData = toolRes.data;
-            resultError = toolRes.error;
+            resultError = "upload_file requires either imageId or libraryFileId.";
+          }
+
+          if (payload) {
+            if (!browserResolution || browserResolution.kind === "error") {
+              resultError = browserResolution?.error ?? "No online browser available for upload_file.";
+            } else if (browserResolution.kind !== "single") {
+              resultError = "upload_file must target a single browser.";
+            } else {
+              displayArgs.fileName = payload.fileName;
+              const toolRes = await hub.callBrowserTool(
+                browserResolution.browser.id,
+                "upload_file",
+                {
+                  ref: toolArgsWithoutBrowser.ref,
+                  fileName: payload.fileName,
+                  mimeType: payload.mimeType,
+                  dataBase64: payload.dataBase64,
+                  ...(toolArgsWithoutBrowser.tabId !== undefined ? { tabId: toolArgsWithoutBrowser.tabId } : {}),
+                },
+                runId ?? undefined,
+              );
+              resultOk = toolRes.ok;
+              resultData = toolRes.data;
+              resultError = toolRes.error;
+            }
           }
         } else if (!parsedTool.success || !browserResolution) {
           resultError = `Tool "${toolNameRaw}" is not available.`;

@@ -22,6 +22,13 @@
       "when": 1796999459618,
       "tag": "0002_safe_rafael_vega",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797040000000,
+      "tag": "0003_library_mail",
+      "breakpoints": true
     }
   ]
 }

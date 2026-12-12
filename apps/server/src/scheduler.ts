@@ -3,6 +3,7 @@ import type { ServerConfig } from "./config.js";
 import { schema, type Database } from "./db/index.js";
 import type { WsHub } from "./ws/hub.js";
 import { runAgentTurn } from "./agent/runner.js";
+import { syncImapInbox } from "./mail/imap.js";
 
 export async function executeScheduledTask(params: {
   task: typeof schema.scheduledTasks.$inferSelect;
@@ -117,5 +118,16 @@ export function startScheduler(params: {
     void tick();
   }, 30_000);
 
-  return () => clearInterval(timer);
+  const imapTick = async () => {
+    await syncImapInbox({ config, db, hub }).catch(() => undefined);
+  };
+  const imapTimer = setInterval(() => {
+    void imapTick();
+  }, 120_000);
+  void imapTick();
+
+  return () => {
+    clearInterval(timer);
+    clearInterval(imapTimer);
+  };
 }

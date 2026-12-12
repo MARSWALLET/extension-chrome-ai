@@ -48,6 +48,11 @@ export const ServerToolNameSchema = z.enum([
   "read_email",
   "send_email",
   "delete_email",
+  "request_file",
+  "list_files",
+  "read_file",
+  "create_pdf",
+  "edit_pdf",
 ]);
 export type ServerToolName = z.infer<typeof ServerToolNameSchema>;
 
@@ -137,6 +142,43 @@ export const ToolInputs = {
   }),
   finish: z.object({
     summary: z.string().min(1),
+  }),
+  request_file: z.object({
+    prompt: z.string().min(1),
+    accept: z.string().min(1).optional(),
+  }),
+  list_files: z.object({}),
+  read_file: z.object({
+    id: z.string().uuid(),
+  }),
+  create_pdf: z.object({
+    name: z.string().min(1).max(160),
+    title: z.string().min(1).max(200),
+    paragraphs: z.array(z.string().min(1)).min(1).max(80),
+  }),
+  edit_pdf: z.object({
+    id: z.string().uuid(),
+    action: z.enum([
+      "append_page",
+      "stamp_text",
+      "merge",
+      "extract_pages",
+      "remove_pages",
+      "rotate_pages",
+      "fill_form",
+    ]),
+    outputName: z.string().min(1).max(160).optional(),
+    paragraphs: z.array(z.string().min(1)).max(80).optional(),
+    text: z.string().min(1).max(500).optional(),
+    page: z.number().int().min(0).optional(),
+    pages: z.array(z.number().int().min(0)).max(200).optional(),
+    angle: z.number().int().optional(),
+    fields: z.record(z.string(), z.string()).optional(),
+    flatten: z.boolean().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    fontSize: z.number().int().min(8).max(48).optional(),
+    mergeIds: z.array(z.string().uuid()).max(10).optional(),
   }),
 } as const;
 

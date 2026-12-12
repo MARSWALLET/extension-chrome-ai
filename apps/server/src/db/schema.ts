@@ -1,5 +1,6 @@
 import {
   boolean,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -10,6 +11,12 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 export const approvalModeEnum = pgEnum("approval_mode", ["ask_first", "auto"]);
 export const messageRoleEnum = pgEnum("message_role", ["user", "assistant"]);
@@ -30,6 +37,7 @@ export const approvalStatusEnum = pgEnum("approval_status", [
 ]);
 export const memorySourceEnum = pgEnum("memory_source", ["user", "agent"]);
 export const emailDirectionEnum = pgEnum("email_direction", ["inbound", "outbound"]);
+export const libraryFileSourceEnum = pgEnum("library_file_source", ["user", "agent"]);
 
 export const browsers = pgTable("browsers", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -153,6 +161,35 @@ export const emails = pgTable("emails", {
   htmlBody: text("html_body"),
   messageId: text("message_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const libraryFiles = pgTable("library_files", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: text("name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  content: bytea("content").notNull(),
+  extractedText: text("extracted_text"),
+  source: libraryFileSourceEnum("source").default("user").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const mailSettings = pgTable("mail_settings", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  smtpHost: text("smtp_host").default("").notNull(),
+  smtpPort: integer("smtp_port").default(587).notNull(),
+  smtpSecure: boolean("smtp_secure").default(false).notNull(),
+  smtpUser: text("smtp_user").default("").notNull(),
+  smtpPassEncrypted: text("smtp_pass_encrypted").default("").notNull(),
+  imapHost: text("imap_host").default("").notNull(),
+  imapPort: integer("imap_port").default(993).notNull(),
+  imapSecure: boolean("imap_secure").default(true).notNull(),
+  imapUser: text("imap_user").default("").notNull(),
+  imapPassEncrypted: text("imap_pass_encrypted").default("").notNull(),
+  fromName: text("from_name").default("").notNull(),
+  fromEmail: text("from_email").default("").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const scheduledTasks = pgTable("scheduled_tasks", {

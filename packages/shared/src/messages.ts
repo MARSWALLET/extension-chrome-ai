@@ -162,6 +162,14 @@ export const ServerToWebMessageSchema = z.discriminatedUnion("type", [
     accept: z.string().optional(),
   }),
   z.object({
+    type: z.literal("file_upload_required"),
+    chatId: z.uuid(),
+    runId: z.string(),
+    requestId: z.uuid(),
+    prompt: z.string(),
+    accept: z.string().optional(),
+  }),
+  z.object({
     type: z.literal("memory_saved"),
     chatId: z.uuid(),
     memoryId: z.uuid(),
@@ -220,6 +228,38 @@ export const MdFileDtoSchema = z.object({
   updatedAt: z.string(),
 });
 export type MdFileDto = z.infer<typeof MdFileDtoSchema>;
+
+export const LibraryFileDtoSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number().int(),
+  source: z.enum(["user", "agent"]),
+  extractedText: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LibraryFileDto = z.infer<typeof LibraryFileDtoSchema>;
+
+export const MailSettingsDtoSchema = z.object({
+  smtpHost: z.string(),
+  smtpPort: z.number().int(),
+  smtpSecure: z.boolean(),
+  smtpUser: z.string(),
+  smtpPasswordSet: z.boolean(),
+  imapHost: z.string(),
+  imapPort: z.number().int(),
+  imapSecure: z.boolean(),
+  imapUser: z.string(),
+  imapPasswordSet: z.boolean(),
+  fromName: z.string(),
+  fromEmail: z.string(),
+  smtpConfigured: z.boolean(),
+  imapConfigured: z.boolean(),
+  postalConfigured: z.boolean(),
+  canSend: z.boolean(),
+});
+export type MailSettingsDto = z.infer<typeof MailSettingsDtoSchema>;
 
 export const EmailDtoSchema = z.object({
   id: z.uuid(),

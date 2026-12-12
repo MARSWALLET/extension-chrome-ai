@@ -76,6 +76,16 @@ export interface UserImageResponse {
   image?: UploadedImagePayload;
 }
 
+export interface UserFileResponse {
+  skipped: boolean;
+  libraryFileId?: string;
+  file?: {
+    fileName: string;
+    mimeType: string;
+    dataBase64: string;
+  };
+}
+
 interface PendingToolCall {
   browserId: string;
   resolve: (result: BrowserToolCallResult) => void;
@@ -85,6 +95,12 @@ interface PendingToolCall {
 interface PendingImageRequest {
   chatId: string;
   resolve: (result: UserImageResponse) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingFileRequest {
+  chatId: string;
+  resolve: (result: UserFileResponse) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -109,6 +125,7 @@ export class WsHub {
   private readonly extensions = new Map<string, { ws: WebSocket; name: string; lastDbTouch: number }>();
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private readonly pendingImageRequests = new Map<string, PendingImageRequest>();
+  private readonly pendingFileRequests = new Map<string, PendingFileRequest>();
   private readonly pendingUserAnswers = new Map<string, PendingUserAnswer>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly activeRuns = new Map<string, ActiveRunControl>();
@@ -141,6 +158,13 @@ export class WsHub {
       if (pending.chatId === chatId) {
         clearTimeout(pending.timer);
         this.pendingImageRequests.delete(reqId);
+        pending.resolve({ skipped: true });
+      }
+    }
+    for (const [reqId, pending] of this.pendingFileRequests.entries()) {
+      if (pending.chatId === chatId) {
+        clearTimeout(pending.timer);
+        this.pendingFileRequests.delete(reqId);
         pending.resolve({ skipped: true });
       }
     }
@@ -267,6 +291,41 @@ export class WsHub {
     if (!pending) return false;
     clearTimeout(pending.timer);
     this.pendingImageRequests.delete(requestId);
+    pending.resolve(response);
+    return true;
+  }
+
+  requestUserFile(
+    chatId: string,
+    runId: string,
+    prompt: string,
+    accept = "*/*",
+    timeoutMs = 300_000,
+  ): Promise<UserFileResponse> {
+    const requestId = randomUUID();
+    return new Promise<UserFileResponse>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingFileRequests.delete(requestId);
+        resolve({ skipped: true });
+      }, timeoutMs);
+
+      this.pendingFileRequests.set(requestId, { chatId, resolve, timer });
+      this.broadcastToWeb({
+        type: "file_upload_required",
+        chatId,
+        runId,
+        requestId,
+        prompt,
+        accept,
+      });
+    });
+  }
+
+  resolveUserFile(requestId: string, response: UserFileResponse): boolean {
+    const pending = this.pendingFileRequests.get(requestId);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.pendingFileRequests.delete(requestId);
     pending.resolve(response);
     return true;
   }

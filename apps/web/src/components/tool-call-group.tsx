@@ -13,6 +13,8 @@ import {
   Clock,
   Download,
   Eye,
+  FileText,
+  FolderOpen,
   Globe,
   HelpCircle,
   ImagePlus,
@@ -76,6 +78,13 @@ function getToolIcon(toolName: string) {
       return Clock;
     case "request_image":
       return ImagePlus;
+    case "request_file":
+    case "read_file":
+    case "create_pdf":
+    case "edit_pdf":
+      return FileText;
+    case "list_files":
+      return FolderOpen;
     case "upload_file":
       return Upload;
     case "list_emails":
@@ -159,6 +168,25 @@ function describeTool(toolName: string, args: Record<string, unknown>): { title:
       return {
         title: "Asked for image",
         detail: typeof args.prompt === "string" ? args.prompt.slice(0, 48) : undefined,
+      };
+    case "request_file":
+      return {
+        title: "Requested file",
+        detail: typeof args.prompt === "string" ? args.prompt.slice(0, 48) : undefined,
+      };
+    case "list_files":
+      return { title: "Listed saved files" };
+    case "read_file":
+      return { title: "Read saved file" };
+    case "create_pdf":
+      return {
+        title: "Created PDF",
+        detail: typeof args.name === "string" ? args.name : undefined,
+      };
+    case "edit_pdf":
+      return {
+        title: "Edited PDF",
+        detail: typeof args.action === "string" ? args.action.replace(/_/g, " ") : undefined,
       };
     case "upload_file":
       return {
@@ -347,6 +375,38 @@ export const ToolCallGroup = memo(function ToolCallGroup({
           </div>
         </div>
       )}
+
+      {(() => {
+        const createdFiles = steps
+          .filter((s) => (s.toolName === "create_pdf" || s.toolName === "edit_pdf") && !s.error && s.result && typeof s.result === "object")
+          .map((s) => s.result as { id?: string; name?: string; sizeBytes?: number; pageCount?: number })
+          .filter((r): r is { id: string; name: string; sizeBytes?: number; pageCount?: number } => Boolean(r.id && r.name));
+        if (createdFiles.length === 0) return null;
+        return (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {createdFiles.map((file) => (
+              <a
+                key={file.id}
+                href={`${getApiUrl().replace(/\/$/, "")}/api/library/${file.id}/download`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2.5 rounded-xl border border-border bg-card px-3 py-2 text-xs shadow-xs transition-colors hover:border-primary/40 hover:bg-muted/40"
+              >
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <FileText className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 leading-tight">
+                  <span className="block max-w-48 truncate font-medium text-foreground">{file.name}</span>
+                  <span className="block text-[10px] text-muted-foreground">
+                    PDF{file.pageCount ? ` · ${file.pageCount} page${file.pageCount === 1 ? "" : "s"}` : ""} · Click to download
+                  </span>
+                </span>
+                <Download className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              </a>
+            ))}
+          </div>
+        );
+      })()}
 
       {screenshotSteps.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2.5">

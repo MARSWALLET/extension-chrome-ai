@@ -10,6 +10,7 @@ import { registerBrowserRoutes } from "./routes/browsers.js";
 import { registerChatRoutes } from "./routes/chats.js";
 import { registerEmailRoutes } from "./routes/emails.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { registerMailRoutes } from "./routes/mail.js";
 import { registerMemoryRoutes } from "./routes/memories.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
 import { startScheduler } from "./scheduler.js";
@@ -64,6 +65,7 @@ export async function buildApp({ config, db, checkDbHealth }: BuildAppOptions) {
     registerChatRoutes(app, config, db, hub);
     registerFileRoutes(app, config, db);
     registerEmailRoutes(app, config, db, hub);
+    registerMailRoutes(app, config, db, hub);
     registerMemoryRoutes(app, config, db);
     registerScheduleRoutes(app, config, db, hub);
 

@@ -4,6 +4,12 @@ import { z } from "zod";
 import type { MdFileDto } from "@agent/shared";
 import type { ServerConfig } from "../config.js";
 import { schema, type Database } from "../db/index.js";
+import {
+  decodeBase64Payload,
+  MAX_LIBRARY_FILE_BYTES,
+  saveLibraryFile,
+  toLibraryFileDto,
+} from "../files/library.js";
 import { requireAuth } from "./auth.js";
 
 const UuidParamSchema = z.object({ id: z.uuid() });
@@ -122,6 +128,90 @@ export function registerFileRoutes(
     }
 
     await db.delete(schema.mdFiles).where(eq(schema.mdFiles.id, params.data.id));
+    return reply.send({ deleted: true });
+  });
+
+  const CreateLibraryBodySchema = z.object({
+    name: z.string().trim().min(1).max(200),
+    mimeType: z.string().trim().min(1).max(120).default("application/octet-stream"),
+    dataBase64: z.string().min(1),
+  });
+
+  app.get("/api/library", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+    const rows = await db
+      .select({
+        id: schema.libraryFiles.id,
+        name: schema.libraryFiles.name,
+        mimeType: schema.libraryFiles.mimeType,
+        sizeBytes: schema.libraryFiles.sizeBytes,
+        extractedText: schema.libraryFiles.extractedText,
+        source: schema.libraryFiles.source,
+        createdAt: schema.libraryFiles.createdAt,
+        updatedAt: schema.libraryFiles.updatedAt,
+      })
+      .from(schema.libraryFiles)
+      .orderBy(desc(schema.libraryFiles.updatedAt));
+
+    return reply.send({
+      files: rows.map((row) => toLibraryFileDto(row)),
+    });
+  });
+
+  app.post(
+    "/api/library",
+    { bodyLimit: MAX_LIBRARY_FILE_BYTES + 1024 * 1024 },
+    async (request, reply) => {
+      if (!(await requireAuth(request, reply, config))) return;
+      const parsed = CreateLibraryBodySchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "File name and contents are required." });
+      }
+
+      try {
+        const content = decodeBase64Payload(parsed.data.dataBase64);
+        const created = await saveLibraryFile({
+          db,
+          name: parsed.data.name,
+          mimeType: parsed.data.mimeType,
+          content,
+          source: "user",
+        });
+        return reply.code(201).send({ file: toLibraryFileDto(created, true) });
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : "Failed to save file." });
+      }
+    },
+  );
+
+  app.get("/api/library/:id/download", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+    const params = UuidParamSchema.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: "Invalid file ID" });
+    }
+
+    const [row] = await db
+      .select()
+      .from(schema.libraryFiles)
+      .where(eq(schema.libraryFiles.id, params.data.id))
+      .limit(1);
+    if (!row) {
+      return reply.code(404).send({ error: "File not found" });
+    }
+
+    reply.header("Content-Type", row.mimeType || "application/octet-stream");
+    reply.header("Content-Disposition", `attachment; filename="${row.name.replace(/"/g, "")}"`);
+    return reply.send(row.content);
+  });
+
+  app.delete("/api/library/:id", async (request, reply) => {
+    if (!(await requireAuth(request, reply, config))) return;
+    const params = UuidParamSchema.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ error: "Invalid file ID" });
+    }
+    await db.delete(schema.libraryFiles).where(eq(schema.libraryFiles.id, params.data.id));
     return reply.send({ deleted: true });
   });
 }

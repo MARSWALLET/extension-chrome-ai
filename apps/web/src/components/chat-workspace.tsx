@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import {
   Check,
   Download,
+  FileText,
+  FolderOpen,
   HelpCircle,
   History,
   ImagePlus,
@@ -20,10 +22,7 @@ import {
 import type {
   BrowserDto,
   ChatDto,
-  EmailDto,
-  MdFileDto,
-  MemoryDto,
-  ScheduledTaskDto,
+  LibraryFileDto,
   ServerToWebMessage,
 } from "@agent/shared";
 import { Button } from "@/components/ui/button";
@@ -35,7 +34,6 @@ import {
   PromptComposer,
   fileToBase64,
 } from "@/components/prompt-composer";
-import { SettingsModal, type SettingsTab } from "@/components/settings-modal";
 import { ToolCallGroup, type ToolStepItem } from "@/components/tool-call-group";
 import { apiFetch } from "@/lib/api";
 import { getWsUrl } from "@/lib/ws";
@@ -52,6 +50,13 @@ interface MessageDto {
 }
 
 interface PendingImageUploadRequest {
+  chatId: string;
+  requestId: string;
+  prompt: string;
+  accept: string;
+}
+
+interface PendingFileUploadRequest {
   chatId: string;
   requestId: string;
   prompt: string;
@@ -80,6 +85,7 @@ interface BootstrapResponse {
   activeRefCount: number;
   emailCount: number;
   activeScheduleCount: number;
+  libraryFileCount?: number;
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
@@ -115,25 +121,15 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
   const [loadingChat, setLoadingChat] = useState(Boolean(initialChatId));
   const [wsConnected, setWsConnected] = useState(false);
 
-  // Minimal drawers / unified settings modal
+  // Minimal history drawer
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("browsers");
-  const settingsLoadedRef = useRef(false);
 
   // Data state
   const [browsers, setBrowsers] = useState<BrowserDto[]>([]);
-  const [loadingBrowsers, setLoadingBrowsers] = useState(false);
-  const [refFiles, setRefFiles] = useState<MdFileDto[]>([]);
+  const [libraryFiles, setLibraryFiles] = useState<LibraryFileDto[]>([]);
   const [activeRefCountHint, setActiveRefCountHint] = useState(0);
-  const [emails, setEmails] = useState<EmailDto[]>([]);
   const [emailCountHint, setEmailCountHint] = useState(0);
-  const [postalConfigured, setPostalConfigured] = useState(false);
-  const [postalFromEmail, setPostalFromEmail] = useState<string | null>(null);
-  const [loadingEmails, setLoadingEmails] = useState(false);
   const [hasNewEmail, setHasNewEmail] = useState(false);
-  const [memories, setMemories] = useState<MemoryDto[]>([]);
-  const [schedules, setSchedules] = useState<ScheduledTaskDto[]>([]);
   const [activeScheduleCountHint, setActiveScheduleCountHint] = useState(0);
 
   // Chat state
@@ -149,6 +145,8 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
   const [activeRunSteps, setActiveRunSteps] = useState<ToolStepItem[]>([]);
   const [pendingImageReq, setPendingImageReq] = useState<PendingImageUploadRequest | null>(null);
   const [submittingImageResp, setSubmittingImageResp] = useState(false);
+  const [pendingFileReq, setPendingFileReq] = useState<PendingFileUploadRequest | null>(null);
+  const [submittingFileResp, setSubmittingFileResp] = useState(false);
   const [pendingQuestion, setPendingQuestion] = useState<PendingUserQuestionRequest | null>(null);
   const [questionReply, setQuestionReply] = useState("");
   const [submittingQuestionResp, setSubmittingQuestionResp] = useState(false);
@@ -161,6 +159,7 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
   const browsersRef = useRef<BrowserDto[]>([]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const midRunImgInputRef = useRef<HTMLInputElement | null>(null);
+  const midRunFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     browsersRef.current = browsers;
@@ -192,17 +191,19 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
     if (distanceFromBottom < 260) {
       messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
     }
-  }, [streamingText, activeRunSteps.length, pendingQuestion, pendingApproval, pendingImageReq]);
+  }, [streamingText, activeRunSteps.length, pendingQuestion, pendingApproval, pendingImageReq, pendingFileReq]);
 
   const loadBrowsers = useCallback(async () => {
-    setLoadingBrowsers(true);
-    try {
-      const res = await apiFetch<{ browsers: BrowserDto[] }>("/api/browsers");
-      if (res.ok && res.data) {
-        setBrowsers(res.data.browsers);
-      }
-    } finally {
-      setLoadingBrowsers(false);
+    const res = await apiFetch<{ browsers: BrowserDto[] }>("/api/browsers");
+    if (res.ok && res.data) {
+      setBrowsers(res.data.browsers);
+    }
+  }, []);
+
+  const loadLibraryFiles = useCallback(async () => {
+    const res = await apiFetch<{ files: LibraryFileDto[] }>("/api/library");
+    if (res.ok && res.data) {
+      setLibraryFiles(res.data.files);
     }
   }, []);
 
@@ -242,50 +243,13 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
     [clearStreamBuffer],
   );
 
-  const loadRefFiles = useCallback(async () => {
-    const res = await apiFetch<{ files: MdFileDto[] }>("/api/files");
-    if (res.ok && res.data) setRefFiles(res.data.files);
-  }, []);
-
-  const loadEmails = useCallback(async () => {
-    setLoadingEmails(true);
-    try {
-      const res = await apiFetch<{ configured: boolean; fromEmail: string | null; emails: EmailDto[] }>(
-        "/api/emails",
-      );
-      if (res.ok && res.data) {
-        setEmails(res.data.emails);
-        setEmailCountHint(res.data.emails.length);
-        setPostalConfigured(res.data.configured);
-        setPostalFromEmail(res.data.fromEmail);
-      }
-    } finally {
-      setLoadingEmails(false);
-    }
-  }, []);
-
-  const loadMemories = useCallback(async () => {
-    const res = await apiFetch<{ memories: MemoryDto[] }>("/api/memories");
-    if (res.ok && res.data) setMemories(res.data.memories);
-  }, []);
-
-  const loadSchedules = useCallback(async () => {
-    const res = await apiFetch<{ schedules: ScheduledTaskDto[] }>("/api/schedules");
-    if (res.ok && res.data) setSchedules(res.data.schedules);
-  }, []);
-
-  const ensureSettingsDataLoaded = useCallback(() => {
-    if (settingsLoadedRef.current) return;
-    settingsLoadedRef.current = true;
-    void Promise.all([loadRefFiles(), loadEmails(), loadMemories(), loadSchedules()]);
-  }, [loadRefFiles, loadEmails, loadMemories, loadSchedules]);
-
-  // Fast single-round-trip bootstrap (+ chat details in parallel if initialChatId is present)
+  // Fast single-round-trip bootstrap (+ library & chat details in parallel if initialChatId is present)
   useEffect(() => {
     let active = true;
     (async () => {
-      const [bootRes, chatRes] = await Promise.all([
+      const [bootRes, libRes, chatRes] = await Promise.all([
         apiFetch<BootstrapResponse>("/api/bootstrap"),
+        apiFetch<{ files: LibraryFileDto[] }>("/api/library"),
         initialChatId
           ? apiFetch<{ chat: ChatDto; messages: MessageDto[]; steps: ToolStepItem[] }>(
               `/api/chats/${initialChatId}`,
@@ -305,6 +269,9 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
       setActiveRefCountHint(boot.activeRefCount);
       setEmailCountHint(boot.emailCount);
       setActiveScheduleCountHint(boot.activeScheduleCount);
+      if (libRes.ok && libRes.data) {
+        setLibraryFiles(libRes.data.files);
+      }
 
       const online = boot.browsers.filter((b) => !b.revokedAt && b.online);
       const loadedChat = chatRes?.ok ? chatRes.data?.chat : null;
@@ -429,6 +396,13 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
               prompt: msg.prompt,
               accept: msg.accept ?? "image/*",
             });
+          } else if (msg.type === "file_upload_required" && msg.chatId === activeChatIdRef.current) {
+            setPendingFileReq({
+              chatId: msg.chatId,
+              requestId: msg.requestId,
+              prompt: msg.prompt,
+              accept: msg.accept ?? "*/*",
+            });
           } else if (msg.type === "ask_user_required" && msg.chatId === activeChatIdRef.current) {
             setQuestionReply("");
             setPendingQuestion({
@@ -445,12 +419,9 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
               args: msg.args,
               reason: msg.reason,
             });
-          } else if (msg.type === "memory_saved") {
-            if (settingsLoadedRef.current) void loadMemories();
           } else if (msg.type === "email_received") {
             setHasNewEmail(true);
             setEmailCountHint((c) => c + 1);
-            if (settingsLoadedRef.current) void loadEmails();
           }
         } catch {
           // Ignore invalid payloads
@@ -480,28 +451,18 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
       if (streamFlushTimerRef.current) clearTimeout(streamFlushTimerRef.current);
       wsRef.current?.close();
     };
-  }, [status, loadBrowsers, loadMemories, loadEmails, clearStreamBuffer]);
+  }, [status, loadBrowsers, clearStreamBuffer]);
 
-  const openSettings = useCallback(
-    (tab: SettingsTab) => {
-      ensureSettingsDataLoaded();
-      setSettingsTab(tab);
-      if (tab === "email") setHasNewEmail(false);
-      setSettingsOpen(true);
-    },
-    [ensureSettingsDataLoaded],
-  );
-
-  const handleOpenRefs = useCallback(() => openSettings("refs"), [openSettings]);
+  const handleOpenRefs = useCallback(() => {
+    router.push("/settings?tab=refs");
+  }, [router]);
   const handleToggleApproval = useCallback(
     () => setApprovalMode((m) => (m === "auto" ? "ask_first" : "auto")),
     [],
   );
-
-  async function handleLogout() {
-    await apiFetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
-  }
+  const handleLibraryFileAdded = useCallback((file: LibraryFileDto) => {
+    setLibraryFiles((prev) => [file, ...prev.filter((f) => f.id !== file.id)]);
+  }, []);
 
   function handleNewChat() {
     setActiveChatId(null);
@@ -542,6 +503,7 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
     async (
       content: string,
       imagesToSend: Array<{ fileName: string; mimeType: string; dataBase64: string }>,
+      libraryFileIds: string[],
     ): Promise<boolean> => {
       if (!content || sending) return false;
 
@@ -550,6 +512,7 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
       clearStreamBuffer();
       setActiveRunSteps([]);
       setPendingImageReq(null);
+      setPendingFileReq(null);
       setPendingQuestion(null);
       setPendingApproval(null);
 
@@ -604,6 +567,7 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
             browserMode,
             approvalMode,
             ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+            ...(libraryFileIds.length > 0 ? { libraryFileIds } : {}),
           }),
         });
 
@@ -632,17 +596,21 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
         setChats((prev) =>
           prev.map((c) => (c.id === chatId ? { ...c, title: res.data!.chatTitle } : c)),
         );
+        if (returnedSteps.some((s) => s.toolName === "create_pdf" || s.toolName === "edit_pdf" || s.toolName === "request_file")) {
+          void loadLibraryFiles();
+        }
         return true;
       } finally {
         setSending(false);
         setStopping(false);
         clearStreamBuffer();
         setPendingImageReq(null);
+        setPendingFileReq(null);
         setPendingQuestion(null);
         setPendingApproval(null);
       }
     },
-    [approvalMode, browserTarget, clearStreamBuffer, sending],
+    [approvalMode, browserTarget, clearStreamBuffer, loadLibraryFiles, sending],
   );
 
   const handleStopRun = useCallback(async () => {
@@ -652,6 +620,7 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
     try {
       await apiFetch(`/api/chats/${chatId}/stop`, { method: "POST" });
       setPendingImageReq(null);
+      setPendingFileReq(null);
       setPendingQuestion(null);
       setPendingApproval(null);
     } catch {
@@ -694,6 +663,66 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
       setPendingImageReq(null);
     } finally {
       setSubmittingImageResp(false);
+    }
+  }
+
+  async function handleMidRunFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !pendingFileReq) return;
+    setSubmittingFileResp(true);
+    try {
+      const { dataBase64 } = await fileToBase64(file);
+      const res = await apiFetch(`/api/chats/${pendingFileReq.chatId}/file-response`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingFileReq.requestId,
+          skipped: false,
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          dataBase64,
+        }),
+      });
+      if (!res.ok) setError(res.error ?? "Failed to upload file");
+      else {
+        setPendingFileReq(null);
+        void loadLibraryFiles();
+      }
+    } finally {
+      setSubmittingFileResp(false);
+      if (midRunFileInputRef.current) midRunFileInputRef.current.value = "";
+    }
+  }
+
+  async function handleMidRunPickLibraryFile(libraryFileId: string) {
+    if (!pendingFileReq) return;
+    setSubmittingFileResp(true);
+    try {
+      const res = await apiFetch(`/api/chats/${pendingFileReq.chatId}/file-response`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: pendingFileReq.requestId,
+          skipped: false,
+          libraryFileId,
+        }),
+      });
+      if (!res.ok) setError(res.error ?? "Failed to attach saved file");
+      else setPendingFileReq(null);
+    } finally {
+      setSubmittingFileResp(false);
+    }
+  }
+
+  async function handleSkipMidRunFile() {
+    if (!pendingFileReq) return;
+    setSubmittingFileResp(true);
+    try {
+      await apiFetch(`/api/chats/${pendingFileReq.chatId}/file-response`, {
+        method: "POST",
+        body: JSON.stringify({ requestId: pendingFileReq.requestId, skipped: true }),
+      });
+      setPendingFileReq(null);
+    } finally {
+      setSubmittingFileResp(false);
     }
   }
 
@@ -773,13 +802,9 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
   }
 
   const onlineBrowsers = browsers.filter((b) => !b.revokedAt && b.online);
-  const activeRefCount = settingsLoadedRef.current
-    ? refFiles.filter((f) => f.inLibrary).length
-    : activeRefCountHint;
-  const displayEmailCount = settingsLoadedRef.current ? emails.length : emailCountHint;
-  const displaySchedCount = settingsLoadedRef.current
-    ? schedules.filter((s) => s.enabled).length
-    : activeScheduleCountHint;
+  const activeRefCount = activeRefCountHint;
+  const displayEmailCount = emailCountHint;
+  const displaySchedCount = activeScheduleCountHint;
   const isLanding = !activeChatId && messages.length === 0 && activeRunSteps.length === 0 && !sending;
 
   return (
@@ -810,10 +835,9 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openSettings("browsers")}
-            className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card px-3 text-xs font-medium transition-colors hover:bg-muted/60 cursor-pointer"
+          <Link
+            href="/settings?tab=browsers"
+            className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card px-3 text-xs font-medium transition-colors hover:bg-muted/60"
           >
             <span
               className={`h-2 w-2 rounded-full ${
@@ -823,18 +847,18 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
             <span>
               {onlineBrowsers.length > 0 ? `${onlineBrowsers.length} online` : "Pair browser"}
             </span>
-          </button>
+          </Link>
 
-          <button
-            type="button"
-            onClick={() => openSettings(hasNewEmail ? "email" : "browsers")}
-            title="Settings (Browsers, Email, .md Docs, Memory, Schedules)"
-            className="relative inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 cursor-pointer"
+          <Link
+            href={hasNewEmail ? "/settings?tab=email" : "/settings"}
+            onClick={() => setHasNewEmail(false)}
+            title="Settings (SMTP, Files, Browsers, Inbox, Memory, Schedules)"
+            className="relative inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
           >
             <Settings className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Settings</span>
             {hasNewEmail && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
-          </button>
+          </Link>
         </div>
       </header>
 
@@ -867,31 +891,33 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
             approvalMode={approvalMode}
             onToggleApprovalMode={handleToggleApproval}
             activeRefCount={activeRefCount}
+            libraryFiles={libraryFiles}
+            onLibraryFileAdded={handleLibraryFileAdded}
             onOpenRefs={handleOpenRefs}
             onSend={handleSendMessage}
             onStop={handleStopRun}
           />
-          <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
             <span
               className={`h-1.5 w-1.5 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-amber-500"}`}
             />
             <span>{wsConnected ? "Live" : "Reconnecting…"}</span>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => openSettings("email")}
-              className="hover:text-foreground cursor-pointer"
-            >
-              Inbox ({displayEmailCount})
-            </button>
+            <Link href="/settings?tab=files" className="hover:text-foreground">
+              Files ({libraryFiles.length})
+            </Link>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => openSettings("schedules")}
-              className="hover:text-foreground cursor-pointer"
-            >
+            <Link href="/settings?tab=email" className="hover:text-foreground">
+              Inbox ({displayEmailCount})
+            </Link>
+            <span>·</span>
+            <Link href="/settings?tab=mail" className="hover:text-foreground">
+              SMTP
+            </Link>
+            <span>·</span>
+            <Link href="/settings?tab=schedules" className="hover:text-foreground">
               Schedules ({displaySchedCount})
-            </button>
+            </Link>
           </div>
         </main>
       ) : (
@@ -1029,10 +1055,65 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
               </div>
             )}
 
+            {pendingFileReq && (
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-4">
+                <div className="flex items-start gap-3">
+                  <FileText className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+                  <div className="min-w-0 flex-1 space-y-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                        File / PDF Requested (saved for future use)
+                      </p>
+                      <p className="mt-0.5 text-sm">{pendingFileReq.prompt}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        ref={midRunFileInputRef}
+                        type="file"
+                        accept={pendingFileReq.accept}
+                        className="hidden"
+                        onChange={handleMidRunFileUpload}
+                      />
+                      <Button size="sm" onClick={() => midRunFileInputRef.current?.click()} disabled={submittingFileResp}>
+                        <Upload className="h-3.5 w-3.5" />
+                        {submittingFileResp ? "Uploading..." : "Upload File / PDF"}
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => void handleSkipMidRunFile()} disabled={submittingFileResp}>
+                        Skip
+                      </Button>
+                    </div>
+                    {libraryFiles.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                        <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          Or pick from your saved File Library:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {libraryFiles.slice(0, 10).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              disabled={submittingFileResp}
+                              onClick={() => void handleMidRunPickLibraryFile(f.id)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-muted cursor-pointer disabled:opacity-50"
+                            >
+                              <FileText className="h-3 w-3 text-primary" />
+                              <span className="max-w-44 truncate">{f.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {sending &&
               activeRunSteps.length === 0 &&
               !streamingText &&
               !pendingImageReq &&
+              !pendingFileReq &&
               !pendingQuestion &&
               !pendingApproval && (
                 <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
@@ -1054,6 +1135,8 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
               approvalMode={approvalMode}
               onToggleApprovalMode={handleToggleApproval}
               activeRefCount={activeRefCount}
+              libraryFiles={libraryFiles}
+              onLibraryFileAdded={handleLibraryFileAdded}
               onOpenRefs={handleOpenRefs}
               onSend={handleSendMessage}
               onStop={handleStopRun}
@@ -1128,31 +1211,6 @@ export function ChatWorkspace({ initialChatId }: { initialChatId?: string }) {
           </aside>
         </div>
       )}
-
-      <SettingsModal
-        open={settingsOpen}
-        tab={settingsTab}
-        onTabChange={setSettingsTab}
-        onClose={() => setSettingsOpen(false)}
-        browsers={browsers}
-        loadingBrowsers={loadingBrowsers}
-        onRefreshBrowsers={loadBrowsers}
-        onBrowsersChange={setBrowsers}
-        emails={emails}
-        postalConfigured={postalConfigured}
-        fromEmail={postalFromEmail}
-        loadingEmails={loadingEmails}
-        onRefreshEmails={loadEmails}
-        onEmailsChange={setEmails}
-        refFiles={refFiles}
-        onRefFilesChange={setRefFiles}
-        memories={memories}
-        onMemoriesChange={setMemories}
-        schedules={schedules}
-        onSchedulesChange={setSchedules}
-        onOpenChat={(chatId) => void handleSelectChat(chatId)}
-        onLogout={handleLogout}
-      />
     </div>
   );
 }
